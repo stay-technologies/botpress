@@ -26,6 +26,11 @@ type PublisherKey = {
   private_key_id: string
 }
 
+type AttemptFailure = {
+  reason: string
+  retryable: boolean
+}
+
 type PubSubMessage = {
   data: string
   attributes: Record<string, string>
@@ -52,6 +57,14 @@ export async function publishToConversation(params: PublishToConversationParams)
     return
   }
 
+  try {
+    await publishEnvelope(credential, envelope, logger)
+  } catch (thrown: unknown) {
+    logFailure(logger, envelope.events, thrown instanceof Error ? thrown.message : 'Unknown error thrown')
+  }
+}
+
+async function publishEnvelope(credential: string, envelope: DarwinEnvelope, logger: bp.Logger): Promise<void> {
   const parsed = parsePublisherKey(credential)
   if (typeof parsed === 'string') {
     logFailure(logger, envelope.events, parsed)
@@ -104,16 +117,16 @@ async function publishToTopic(
   const url = `${PUBSUB_BASE_URL}/projects/${key.project_id}/topics/${topic}:publish`
   const body = { messages: events.map((event) => toPubSubMessage(event, bot, receivedAt)) }
 
-  const failure = await repeat<string | undefined>(
+  const failure = await repeat<AttemptFailure | undefined>(
     async () => {
-      const reason = await attemptPublish(url, body, key)
-      return { repeat: reason !== undefined, result: reason }
+      const attemptFailure = await attemptPublish(url, body, key)
+      return { repeat: attemptFailure?.retryable ?? false, result: attemptFailure }
     },
     { maxIterations: MAX_ATTEMPTS, backoff: (iteration) => FIRST_BACKOFF_MS * 2 ** (iteration - 1) }
   )
 
   if (failure !== undefined) {
-    logFailure(logger, events, `${failure} (topic ${topic}, after ${MAX_ATTEMPTS} attempts)`)
+    logFailure(logger, events, `${failure.reason} (topic ${topic})`)
   }
 }
 
@@ -136,8 +149,8 @@ function toPubSubMessage(event: ForwardedEvent, bot: DarwinEnvelope['bot'], rece
   return message
 }
 
-/** One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure reason, if any. */
-async function attemptPublish(url: string, body: unknown, key: PublisherKey): Promise<string | undefined> {
+/** One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure, if any. */
+async function attemptPublish(url: string, body: unknown, key: PublisherKey): Promise<AttemptFailure | undefined> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS)
   try {
@@ -150,7 +163,14 @@ async function attemptPublish(url: string, body: unknown, key: PublisherKey): Pr
     })
     return undefined
   } catch (thrown: unknown) {
-    return thrown instanceof Error ? thrown.message : 'Unknown error thrown'
+    if (controller.signal.aborted) {
+      return { reason: `timed out after ${ATTEMPT_TIMEOUT_MS} ms`, retryable: true }
+    }
+    const status = httpStatusOf(thrown)
+    const reason = thrown instanceof Error ? thrown.message : 'Unknown error thrown'
+    // A rejected key, audience or topic fails the same way on every attempt.
+    const permanent = status !== undefined && status >= 400 && status < 500 && status !== 429
+    return { reason, retryable: !permanent }
   } finally {
     clearTimeout(timer)
   }
@@ -170,6 +190,14 @@ function signAccessToken(key: PublisherKey): string {
   const unsigned = `${toBase64Url(header)}.${toBase64Url(claims)}`
   const signature = createSign('RSA-SHA256').update(unsigned).sign(key.private_key, 'base64url')
   return `${unsigned}.${signature}`
+}
+
+function httpStatusOf(thrown: unknown): number | undefined {
+  if (typeof thrown !== 'object' || thrown === null || !('response' in thrown)) {
+    return undefined
+  }
+  const { response } = thrown as { response?: { status?: unknown } }
+  return typeof response?.status === 'number' ? response.status : undefined
 }
 
 function toBase64Url(value: object): string {

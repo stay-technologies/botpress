@@ -306,6 +306,64 @@ describe('publishToConversation', () => {
     })
   })
 
+  describe('permanent and transient failures', () => {
+    const envelope = envelopeOf([messageEvent('wamid.TEST12', { phone: '5511999999999', bsuid: null })])
+    const httpError = (status: number) =>
+      Object.assign(new Error(`Request failed with status code ${status}`), { response: { status } })
+
+    test.each([400, 401, 403, 404])('does not retry a %i and logs it once', async (status) => {
+      mockedAxiosPost.mockRejectedValue(httpError(status))
+      const { logger, error } = buildLogger()
+      await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+      expect({ calls: mockedAxiosPost.mock.calls.length, errors: error.mock.calls.length }).toEqual({
+        calls: 1,
+        errors: 1,
+      })
+    })
+
+    test.each([429, 500, 503])('retries a %i', async (status) => {
+      vi.useFakeTimers()
+      mockedAxiosPost.mockRejectedValueOnce(httpError(status)).mockResolvedValueOnce({ data: {} })
+      const { logger } = buildLogger()
+      const publishing = publishToConversation({ credential: buildCredential(), envelope, logger })
+      await vi.advanceTimersByTimeAsync(3000)
+      await publishing
+
+      expect(mockedAxiosPost).toHaveBeenCalledTimes(2)
+    })
+
+    test('logs a timeout as a timeout', async () => {
+      vi.useFakeTimers()
+      hangUntilAborted()
+      const { logger, error } = buildLogger()
+      const publishing = publishToConversation({ credential: buildCredential(), envelope, logger })
+      await vi.advanceTimersByTimeAsync(3000)
+      await publishing
+
+      expect(error.mock.calls[0]![0]).toEqual(expect.stringContaining('timed out after 800 ms'))
+    })
+  })
+
+  describe('given an event the publisher cannot serialize', () => {
+    test('does not throw and logs one error with the wamid', async () => {
+      const content: Record<string, unknown> = {}
+      content.self = content
+      const event = { ...messageEvent('wamid.TEST13', { phone: '5511999999999', bsuid: null }), content }
+      const { logger, error } = buildLogger()
+
+      await expect(
+        publishToConversation({ credential: buildCredential(), envelope: envelopeOf([event]), logger })
+      ).resolves.toBeUndefined()
+
+      expect({ calls: mockedAxiosPost.mock.calls.length, errors: error.mock.calls.length }).toEqual({
+        calls: 0,
+        errors: 1,
+      })
+      expect(error.mock.calls[0]![0]).toEqual(expect.stringContaining('wamid.TEST13'))
+    })
+  })
+
   describe('credential', () => {
     const envelope = envelopeOf([messageEvent('wamid.TEST10', { phone: '5511999999999', bsuid: null })])
 
