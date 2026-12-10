@@ -16,7 +16,7 @@ import {
 import { getAuthenticatedWhatsappClient } from '../auth'
 import { WHATSAPP } from '../misc/constants'
 import { forwardSentMessage } from '../misc/darwin-inbound-forwarding'
-import { getDarwinForwardingSecrets } from '../misc/darwin-forwarding-secrets'
+import { getConversationPubSubCredential, getDarwinForwardingSecrets } from '../misc/darwin-forwarding-secrets'
 import { chooseSendRecipient, MissingWhatsAppRecipientError, type SendRecipient } from '../misc/identifier-decision'
 import { convertMarkdownToWhatsApp } from '../misc/markdown-to-whatsapp-rtf'
 import { splitTextMessageIfNeeded } from '../misc/split-text-message'
@@ -351,6 +351,7 @@ async function _send({ client, ctx, conversation, logger, message, ack }: SendMe
   // Cloud API sends do not generate echo webhooks, so this is the only outbound signal.
   await forwardSentMessage({
     ...getDarwinForwardingSecrets(),
+    conversationCredential: getConversationPubSubCredential(),
     wamid,
     messageType,
     message,

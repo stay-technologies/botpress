@@ -1,6 +1,13 @@
 import axios from 'axios'
 import { describe, test, expect, beforeEach, vi } from 'vitest'
-import { buildInboundEnvelope, buildOutboundEnvelope, buildStatusEnvelope, forwardInboundMessage } from './darwin-inbound-forwarding'
+import {
+  buildInboundEnvelope,
+  buildOutboundEnvelope,
+  buildStatusEnvelope,
+  forwardInboundMessage,
+} from './darwin-inbound-forwarding'
+import { forwardDelegatedInboundMessage, forwardOutboundMessage, forwardStatus } from './darwin-inbound-forwarding'
+import { CONVERSATION_CREDENTIAL, describeBothDestinations } from './both-destinations.suite'
 import { WhatsAppEchoMessage, WhatsAppMessageEchoValue, WhatsAppMessageValue, WhatsAppStatusValue } from './types'
 
 vi.mock('axios', () => ({
@@ -483,17 +490,13 @@ describe('forwardInboundMessage', () => {
     })
 
     expect(mockedAxiosPost).toHaveBeenCalledTimes(1)
-    expect(mockedAxiosPost).toHaveBeenCalledWith(
-      URL,
-      buildInboundEnvelope(message, value, contact, logger as never),
-      {
-        headers: {
-          'X-API-KEY': API_KEY,
-          'Content-Type': 'application/json',
-        },
-        timeout: 3000,
-      }
-    )
+    expect(mockedAxiosPost).toHaveBeenCalledWith(URL, buildInboundEnvelope(message, value, contact, logger as never), {
+      headers: {
+        'X-API-KEY': API_KEY,
+        'Content-Type': 'application/json',
+      },
+      timeout: 3000,
+    })
   })
 
   test('DARWIN_INBOUND_URL missing: no POST and gate is not consulted', async () => {
@@ -695,3 +698,70 @@ describe('forwardDelegatedInboundMessage', () => {
     expect(error.mock.calls[0]?.[0]).toContain('wamid.TEXT')
   })
 })
+
+describeBothDestinations(
+  [
+    {
+      name: 'forwardInboundMessage',
+      gated: true,
+      run: (logger, overrides) =>
+        forwardInboundMessage({
+          url: URL,
+          apiKey: API_KEY,
+          conversationCredential: CONVERSATION_CREDENTIAL,
+          phone: PHONE,
+          message: buildTextMessage(),
+          value: buildValue(),
+          contact: buildContact(),
+          logger,
+          ...overrides,
+        }),
+    },
+    {
+      name: 'forwardDelegatedInboundMessage',
+      gated: false,
+      run: (logger, overrides) =>
+        forwardDelegatedInboundMessage({
+          url: URL,
+          apiKey: API_KEY,
+          conversationCredential: CONVERSATION_CREDENTIAL,
+          message: buildTextMessage(),
+          value: buildValue(),
+          contact: buildContact(),
+          logger,
+          ...overrides,
+        }),
+    },
+    {
+      name: 'forwardOutboundMessage',
+      gated: true,
+      run: (logger, overrides) =>
+        forwardOutboundMessage({
+          url: URL,
+          apiKey: API_KEY,
+          conversationCredential: CONVERSATION_CREDENTIAL,
+          phone: PHONE,
+          echo: buildTextEcho(),
+          value: buildEchoValue(),
+          logger,
+          ...overrides,
+        }),
+    },
+    {
+      name: 'forwardStatus',
+      gated: true,
+      run: (logger, overrides) =>
+        forwardStatus({
+          url: URL,
+          apiKey: API_KEY,
+          conversationCredential: CONVERSATION_CREDENTIAL,
+          phone: PHONE,
+          status: buildStatus(),
+          metadata: METADATA,
+          logger,
+          ...overrides,
+        }),
+    },
+  ],
+  { axiosPost: mockedAxiosPost, isInboundForwardingEnabled }
+)

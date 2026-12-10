@@ -1,6 +1,7 @@
 import { getAuthenticatedWhatsappClient } from 'src/auth'
 import { getMessageFromWhatsappMessageId } from 'src/misc/util'
 import { Text } from 'whatsapp-api-js/messages'
+import { getConversationPubSubCredential } from '../../misc/darwin-forwarding-secrets'
 import { forwardStatus } from '../../misc/darwin-inbound-forwarding'
 import { WhatsAppMessageValue, WhatsAppStatusValue } from '../../misc/types'
 import * as bp from '.botpress'
@@ -55,6 +56,7 @@ export const statusHandler = async (
   await forwardStatus({
     url: bp.secrets.DARWIN_INBOUND_URL,
     apiKey: bp.secrets.DARWIN_API_KEY,
+    conversationCredential: getConversationPubSubCredential(),
     phone: value.recipient_id,
     status: value,
     metadata: messageValue.metadata,

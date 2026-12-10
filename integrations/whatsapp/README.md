@@ -233,7 +233,8 @@ bp deploy --dryRun --visibility private -y \
   --secrets SANDBOX_PHONE_NUMBER_ID=placeholder \
   --secrets HANDOFF_API_KEY=placeholder \
   --secrets DARWIN_DELEGATION_URL=placeholder \
-  --secrets CHATBOT_BFF_API_KEY=placeholder
+  --secrets CHATBOT_BFF_API_KEY=placeholder \
+  --secrets CONVERSATION_PUBSUB_CREDENTIAL=placeholder
 ```
 
 Flags importantes:
@@ -264,13 +265,19 @@ bp deploy --visibility private -y \
   --secrets SANDBOX_PHONE_NUMBER_ID=<valor-real> \
   --secrets HANDOFF_API_KEY=<valor-real> \
   --secrets DARWIN_DELEGATION_URL=<valor-real> \
-  --secrets CHATBOT_BFF_API_KEY=<valor-real>
+  --secrets CHATBOT_BFF_API_KEY=<valor-real> \
+  --secrets CONVERSATION_PUBSUB_CREDENTIAL="$(cat <caminho-da-chave>.json)"
 ```
 
 > Secrets novos na v1.7.0 (FOU-1287), a informar no primeiro deploy dessa versão:
 > - `HANDOFF_API_KEY`: chave que o Darwin envia no header `x-api-key` da rota `POST /handoff`.
 > - `DARWIN_DELEGATION_URL`: URL completa da rota de delegação do Darwin (`.../chatbot-bff/conversation/v1/delegations`).
 > - `CHATBOT_BFF_API_KEY`: chave do chatbot-bff do Darwin (`CHATBOT_AUTH_SECRET` do lado dele).
+
+> Secret novo na v1.8.0 (FOU-1333), a informar no primeiro deploy dessa versão:
+> - `CONVERSATION_PUBSUB_CREDENTIAL`: chave JSON da conta `conv-botpress-publisher`, que só publica nos tópicos de mensagens e de status do darwin-conversation. Sem ele, a publicação no darwin-conversation fica desligada e o repasse ao Darwin segue igual. A chave é criada à mão (`gcloud iam service-accounts keys create`), nunca pelo Pulumi, e fica fora do repositório.
+>
+> **Rotação da chave:** crie a chave nova, publique uma versão da integração com ela, faça o upgrade dos bots (passo 8) e só então apague a chave antiga (`gcloud iam service-accounts keys delete`). Os secrets são fixados no deploy: trocar a chave sem uma versão nova não tem efeito.
 
 A CLI:
 1. Faz upload do bundle.

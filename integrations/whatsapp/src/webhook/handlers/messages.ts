@@ -5,7 +5,7 @@ import axios from 'axios'
 import { INTEGRATION_NAME, INTEGRATION_VERSION } from 'integration.definition'
 import { getAccessToken, getAuthenticatedWhatsappClient } from '../../auth'
 import { extractContactIdentifiers } from '../../misc/bsuid-extraction'
-import { getDarwinForwardingSecrets } from '../../misc/darwin-forwarding-secrets'
+import { getConversationPubSubCredential, getDarwinForwardingSecrets } from '../../misc/darwin-forwarding-secrets'
 import { isDelegatedToDarwin } from '../../misc/darwin-handoff'
 import { forwardDelegatedInboundMessage, forwardInboundMessage } from '../../misc/darwin-inbound-forwarding'
 import { buildConversationTags } from '../../misc/identifier-decision'
@@ -94,7 +94,14 @@ export const messagesHandler = async (
 
   // Handoff (FOU-1287): a conversation delegated to Darwin is diverted — the bot never sees the message.
   if (isDelegatedToDarwin(conversation.tags)) {
-    await forwardDelegatedInboundMessage({ ...getDarwinForwardingSecrets(), message, value, contact, logger })
+    await forwardDelegatedInboundMessage({
+      ...getDarwinForwardingSecrets(),
+      conversationCredential: getConversationPubSubCredential(),
+      message,
+      value,
+      contact,
+      logger,
+    })
     return
   }
 
@@ -145,6 +152,7 @@ export const messagesHandler = async (
   await forwardInboundMessage({
     url: bp.secrets.DARWIN_INBOUND_URL,
     apiKey: bp.secrets.DARWIN_API_KEY,
+    conversationCredential: getConversationPubSubCredential(),
     phone: phone ?? '',
     message,
     value,

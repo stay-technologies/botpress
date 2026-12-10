@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { extractContactIdentifiers } from './bsuid-extraction'
+import { publishToConversation } from './conversation-forwarding'
 import { isInboundForwardingEnabled } from './feature-toggle'
 import { WhatsAppEchoMessage, WhatsAppMessageEchoValue, WhatsAppMessageValue, WhatsAppStatusValue } from './types'
 import * as bp from '.botpress'
@@ -277,7 +278,12 @@ export function buildStatusEnvelope(
   }
 }
 
-export type ForwardInboundMessageParams = {
+/** darwin-conversation publisher key; the event is published there first, then delivered to Darwin. */
+type ConversationForwardingParams = {
+  conversationCredential?: string | undefined
+}
+
+export type ForwardInboundMessageParams = ConversationForwardingParams & {
   url: string | undefined
   apiKey: string | undefined
   phone: string
@@ -292,7 +298,7 @@ export type ForwardInboundMessageParams = {
  * Any failure is logged and swallowed — it must never break the bot's hot path.
  */
 export async function forwardInboundMessage(params: ForwardInboundMessageParams): Promise<void> {
-  const { url, apiKey, phone, message, value, contact, logger } = params
+  const { url, apiKey, conversationCredential, phone, message, value, contact, logger } = params
 
   // Off-by-default case: missing secrets is normal, do not emit noisy per-message warnings
   // and do not even consult the gate.
@@ -305,6 +311,7 @@ export async function forwardInboundMessage(params: ForwardInboundMessageParams)
   }
 
   const envelope = buildInboundEnvelope(message, value, contact, logger)
+  await publishToConversation({ credential: conversationCredential, envelope, logger })
   await postEnvelope(url, apiKey, envelope, logger, 'inbound WhatsApp message')
 }
 
@@ -314,12 +321,12 @@ const DELEGATED_FORWARD_ATTEMPTS = 2
 
 /**
  * Forwarder for a conversation delegated to Darwin (`handoffOwner = darwin`, FOU-1287).
- * Here Darwin is the ONLY recipient of the message (the bot never sees it), so unlike the
+ * Here Darwin (with darwin-conversation) is the ONLY recipient of the message (the bot never sees it), so unlike the
  * best-effort forwarders it does not consult the Statsig gate and retries once. A message
  * that still cannot be delivered is logged with its wamid. Never throws.
  */
 export async function forwardDelegatedInboundMessage(params: ForwardDelegatedInboundMessageParams): Promise<void> {
-  const { url, apiKey, message, value, contact, logger } = params
+  const { url, apiKey, conversationCredential, message, value, contact, logger } = params
 
   if (!url || !apiKey) {
     logger
@@ -331,6 +338,7 @@ export async function forwardDelegatedInboundMessage(params: ForwardDelegatedInb
   let errMsg = 'Unknown error thrown'
   try {
     const envelope = buildInboundEnvelope(message, value, contact, logger)
+    await publishToConversation({ credential: conversationCredential, envelope, logger })
     for (let attempt = 1; attempt <= DELEGATED_FORWARD_ATTEMPTS; attempt++) {
       try {
         await sendEnvelope(url, apiKey, envelope)
@@ -347,7 +355,7 @@ export async function forwardDelegatedInboundMessage(params: ForwardDelegatedInb
     .error(`Delegated inbound WhatsApp message ${message.id} was NOT forwarded to Darwin after retry: ${errMsg}`)
 }
 
-export type ForwardOutboundMessageParams = {
+export type ForwardOutboundMessageParams = ConversationForwardingParams & {
   url: string | undefined
   apiKey: string | undefined
   phone: string
@@ -360,7 +368,7 @@ export type ForwardOutboundMessageParams = {
  * Best-effort forwarder for outbound (echo) messages. Same gating as the inbound forwarder.
  */
 export async function forwardOutboundMessage(params: ForwardOutboundMessageParams): Promise<void> {
-  const { url, apiKey, phone, echo, value, logger } = params
+  const { url, apiKey, conversationCredential, phone, echo, value, logger } = params
 
   if (!url || !apiKey) {
     return
@@ -371,13 +379,15 @@ export async function forwardOutboundMessage(params: ForwardOutboundMessageParam
   }
 
   const envelope = buildOutboundEnvelope(echo, value, logger)
+  await publishToConversation({ credential: conversationCredential, envelope, logger })
   await postEnvelope(url, apiKey, envelope, logger, 'outbound WhatsApp message')
 }
 
-export type ForwardSentMessageParams = SentMessageParams & {
-  url: string | undefined
-  apiKey: string | undefined
-}
+export type ForwardSentMessageParams = SentMessageParams &
+  ConversationForwardingParams & {
+    url: string | undefined
+    apiKey: string | undefined
+  }
 
 /**
  * Best-effort forwarder for messages just sent through the Cloud API. Same gating as the
@@ -390,7 +400,7 @@ export type ForwardSentMessageParams = SentMessageParams & {
  * so the whole body is wrapped: it must never throw and never reject.
  */
 export async function forwardSentMessage(params: ForwardSentMessageParams): Promise<void> {
-  const { url, apiKey, recipientPhone, recipientBsuid, logger } = params
+  const { url, apiKey, conversationCredential, recipientPhone, recipientBsuid, logger } = params
 
   try {
     if (!url || !apiKey) {
@@ -410,6 +420,7 @@ export async function forwardSentMessage(params: ForwardSentMessageParams): Prom
     }
 
     const envelope = buildSentMessageEnvelope(params)
+    await publishToConversation({ credential: conversationCredential, envelope, logger })
     await postEnvelope(url, apiKey, envelope, logger, 'sent WhatsApp message')
   } catch (thrown: unknown) {
     const errMsg = thrown instanceof Error ? thrown.message : 'Unknown error thrown'
@@ -417,7 +428,7 @@ export async function forwardSentMessage(params: ForwardSentMessageParams): Prom
   }
 }
 
-export type ForwardStatusParams = {
+export type ForwardStatusParams = ConversationForwardingParams & {
   url: string | undefined
   apiKey: string | undefined
   phone: string
@@ -430,7 +441,7 @@ export type ForwardStatusParams = {
  * Best-effort forwarder for delivery status events. Same gating as the inbound forwarder.
  */
 export async function forwardStatus(params: ForwardStatusParams): Promise<void> {
-  const { url, apiKey, phone, status, metadata, logger } = params
+  const { url, apiKey, conversationCredential, phone, status, metadata, logger } = params
 
   if (!url || !apiKey) {
     return
@@ -441,5 +452,6 @@ export async function forwardStatus(params: ForwardStatusParams): Promise<void> 
   }
 
   const envelope = buildStatusEnvelope(status, metadata, logger)
+  await publishToConversation({ credential: conversationCredential, envelope, logger })
   await postEnvelope(url, apiKey, envelope, logger, 'WhatsApp delivery status')
 }

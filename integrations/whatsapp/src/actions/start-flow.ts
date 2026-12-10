@@ -2,7 +2,7 @@ import { RuntimeError, z } from '@botpress/sdk'
 import { getDefaultBotPhoneNumberId, getAuthenticatedWhatsappClient } from '../auth'
 import { Interactive, Body, ActionFlow } from 'whatsapp-api-js/messages'
 import { forwardSentMessage } from '../misc/darwin-inbound-forwarding'
-import { getDarwinForwardingSecrets } from '../misc/darwin-forwarding-secrets'
+import { getConversationPubSubCredential, getDarwinForwardingSecrets } from '../misc/darwin-forwarding-secrets'
 import { buildConversationTags, chooseSendRecipient } from '../misc/identifier-decision'
 import * as bp from '.botpress'
 
@@ -120,6 +120,7 @@ export const startFlow = async ({ ctx, input, client, logger }: any) => {
     // Best-effort forwarding to Darwin — never throws into the action path.
     await forwardSentMessage({
       ...getDarwinForwardingSecrets(),
+      conversationCredential: getConversationPubSubCredential(),
       wamid,
       messageType: 'interactive',
       message: _redactFlowSensitiveFields(interactive),
