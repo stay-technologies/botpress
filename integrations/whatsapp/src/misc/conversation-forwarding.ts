@@ -1,0 +1,182 @@
+import axios from 'axios'
+import { createSign } from 'node:crypto'
+import { repeat } from '../repeat'
+import type { DarwinEnvelope } from './darwin-inbound-forwarding'
+import * as bp from '.botpress'
+
+// Pub/Sub only guarantees ordering between publishes that reach the same region.
+const PUBSUB_REGION = 'us-central1'
+const PUBSUB_BASE_URL = `https://${PUBSUB_REGION}-pubsub.googleapis.com/v1`
+const PUBSUB_AUDIENCE = 'https://pubsub.googleapis.com/'
+const MESSAGES_TOPIC = 'conversation-whatsapp-inbound-event'
+const STATUS_TOPIC = 'conversation-whatsapp-delivery-status'
+const EXECUTION_TENANT = 'PROD'
+const TOKEN_LIFETIME_SECONDS = 3600
+const MAX_ATTEMPTS = 3
+// 3 attempts × 800 ms + 200 ms + 400 ms of backoff = the 3 s total publishing deadline.
+const ATTEMPT_TIMEOUT_MS = 800
+const FIRST_BACKOFF_MS = 200
+
+type ForwardedEvent = DarwinEnvelope['events'][number]
+
+type PublisherKey = {
+  project_id: string
+  client_email: string
+  private_key: string
+  private_key_id: string
+}
+
+type PubSubMessage = {
+  data: string
+  attributes: Record<string, string>
+  orderingKey?: string
+}
+
+const REQUIRED_KEY_FIELDS = ['project_id', 'client_email', 'private_key', 'private_key_id'] as const
+
+export type PublishToConversationParams = {
+  credential: string | undefined
+  envelope: DarwinEnvelope
+  logger: bp.Logger
+}
+
+/**
+ * Best-effort publish of a Darwin envelope to the darwin-conversation topics: messages to the
+ * messages topic (ordered by contact), statuses to the status topic. Never throws. Without the
+ * credential publishing is turned off silently; an unusable credential or a publish that still
+ * fails after the retries is logged with the wamids and the reason.
+ */
+export async function publishToConversation(params: PublishToConversationParams): Promise<void> {
+  const { credential, envelope, logger } = params
+  if (!credential) {
+    return
+  }
+
+  const parsed = parsePublisherKey(credential)
+  if (typeof parsed === 'string') {
+    logFailure(logger, envelope.events, parsed)
+    return
+  }
+
+  const receivedAt = new Date().toISOString()
+  const messages = envelope.events.filter((event) => !isStatus(event))
+  const statuses = envelope.events.filter(isStatus)
+  await Promise.all([
+    publishToTopic(parsed, MESSAGES_TOPIC, messages, envelope.bot, receivedAt, logger),
+    publishToTopic(parsed, STATUS_TOPIC, statuses, envelope.bot, receivedAt, logger),
+  ])
+}
+
+function isStatus(event: ForwardedEvent): boolean {
+  return 'kind' in event && event.kind === 'status'
+}
+
+function parsePublisherKey(credential: string): PublisherKey | string {
+  let raw: unknown
+  try {
+    raw = JSON.parse(credential)
+  } catch {
+    return 'darwin-conversation publisher credential is not valid JSON'
+  }
+  if (typeof raw !== 'object' || raw === null) {
+    return 'darwin-conversation publisher credential is not valid JSON'
+  }
+  const fields = raw as Record<string, unknown>
+  const missing = REQUIRED_KEY_FIELDS.find((field) => typeof fields[field] !== 'string' || fields[field] === '')
+  if (missing) {
+    return `darwin-conversation publisher credential has no ${missing}`
+  }
+  return fields as PublisherKey
+}
+
+async function publishToTopic(
+  key: PublisherKey,
+  topic: string,
+  events: ForwardedEvent[],
+  bot: DarwinEnvelope['bot'],
+  receivedAt: string,
+  logger: bp.Logger
+): Promise<void> {
+  if (events.length === 0) {
+    return
+  }
+
+  const url = `${PUBSUB_BASE_URL}/projects/${key.project_id}/topics/${topic}:publish`
+  const body = { messages: events.map((event) => toPubSubMessage(event, bot, receivedAt)) }
+
+  const failure = await repeat<string | undefined>(
+    async () => {
+      const reason = await attemptPublish(url, body, key)
+      return { repeat: reason !== undefined, result: reason }
+    },
+    { maxIterations: MAX_ATTEMPTS, backoff: (iteration) => FIRST_BACKOFF_MS * 2 ** (iteration - 1) }
+  )
+
+  if (failure !== undefined) {
+    logFailure(logger, events, `${failure} (topic ${topic}, after ${MAX_ATTEMPTS} attempts)`)
+  }
+}
+
+function toPubSubMessage(event: ForwardedEvent, bot: DarwinEnvelope['bot'], receivedAt: string): PubSubMessage {
+  const status = isStatus(event)
+  const message: PubSubMessage = {
+    data: Buffer.from(JSON.stringify({ event, bot })).toString('base64'),
+    attributes: {
+      executionTenantId: EXECUTION_TENANT,
+      kind: status ? 'status' : 'message',
+      wamid: event.wamid,
+      receivedAt,
+    },
+  }
+  // BSUID first: it exists even when the contact's phone is hidden.
+  const orderingKey = !status && 'sender' in event ? (event.sender.bsuid ?? event.sender.phone) : null
+  if (orderingKey) {
+    message.orderingKey = orderingKey
+  }
+  return message
+}
+
+/** One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure reason, if any. */
+async function attemptPublish(url: string, body: unknown, key: PublisherKey): Promise<string | undefined> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS)
+  try {
+    await axios.post(url, body, {
+      headers: {
+        Authorization: `Bearer ${signAccessToken(key)}`,
+        'Content-Type': 'application/json',
+      },
+      signal: controller.signal,
+    })
+    return undefined
+  } catch (thrown: unknown) {
+    return thrown instanceof Error ? thrown.message : 'Unknown error thrown'
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Self-signed service account JWT, accepted by Google APIs as a bearer token without an OAuth exchange. */
+function signAccessToken(key: PublisherKey): string {
+  const issuedAt = Math.floor(Date.now() / 1000)
+  const header = { alg: 'RS256', typ: 'JWT', kid: key.private_key_id }
+  const claims = {
+    iss: key.client_email,
+    sub: key.client_email,
+    aud: PUBSUB_AUDIENCE,
+    iat: issuedAt,
+    exp: issuedAt + TOKEN_LIFETIME_SECONDS,
+  }
+  const unsigned = `${toBase64Url(header)}.${toBase64Url(claims)}`
+  const signature = createSign('RSA-SHA256').update(unsigned).sign(key.private_key, 'base64url')
+  return `${unsigned}.${signature}`
+}
+
+function toBase64Url(value: object): string {
+  return Buffer.from(JSON.stringify(value)).toString('base64url')
+}
+
+function logFailure(logger: bp.Logger, events: ForwardedEvent[], reason: string): void {
+  const wamids = events.map((event) => event.wamid).join(', ')
+  logger.forBot().error(`Failed to publish WhatsApp event(s) ${wamids} to darwin-conversation: ${reason}`)
+}
