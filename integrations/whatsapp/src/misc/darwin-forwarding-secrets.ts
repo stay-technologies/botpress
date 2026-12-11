@@ -50,3 +50,12 @@ export function getHandoffApiKey(): string | undefined {
     return undefined
   }
 }
+
+/** Safe accessor for the darwin-conversation publisher key. Missing secret → undefined → publishing turned off. */
+export function getConversationPubSubCredential(): string | undefined {
+  try {
+    return bp.secrets.CONVERSATION_PUBSUB_CREDENTIAL
+  } catch {
+    return undefined
+  }
+}

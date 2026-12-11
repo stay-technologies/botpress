@@ -781,6 +781,10 @@ export default new IntegrationDefinition({
     HANDOFF_API_KEY: {
       description: 'API key Darwin must send as the x-api-key header when calling the POST /handoff route',
     },
+    CONVERSATION_PUBSUB_CREDENTIAL: {
+      description:
+        'JSON key of the conv-botpress-publisher service account, used to publish forwarded WhatsApp messages and delivery statuses to the darwin-conversation topics',
+    },
   },
   entities: {
     proactiveConversation: {
