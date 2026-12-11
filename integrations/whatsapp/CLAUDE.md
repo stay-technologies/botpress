@@ -74,3 +74,20 @@ Resumo (o detalhe está no README — não pule etapas):
 7. Avise os donos dos bots (upgrade não é automático).
 
 > Deploy publica no **workspace**, não nos bots. Cada bot faz upgrade manual da versão.
+
+### ⚠️ Voltar a versão ou reinstalar no bot apaga a conexão com a Meta
+
+Voltar a integração para uma versão anterior no bot (Studio) ou reinstalá-la **apaga a configuração de conexão com a Meta**: Verify Token, Access Token, Client Secret e WABA ID. A integração fica `enabled=false` e `registration_failed`, e todo envio ao WhatsApp falha com 502. Em 11/12/2026, no rollback 1.8.0 → 1.7.0, o "Stay Chatbot" ficou sem enviar até a configuração ser preenchida de novo.
+
+**Sem os quatro valores à mão, não volte a versão no Studio.** Faça o rollback para frente: reverta na `master` os commits da versão com problema (`git revert`), suba a versão (bump de patch, por exemplo 1.8.0 → 1.8.1), publique pelo runbook e faça o upgrade do bot para ela. O código volta a ser o da versão anterior e a configuração do bot fica como está.
+
+Se for mesmo voltar a versão ou reinstalar no Studio, tenha os quatro valores à mão, para colar logo depois:
+
+| Campo | Onde fica na Meta |
+|---|---|
+| Access Token | Configurações do negócio → Usuários do sistema → gerar novo token (`whatsapp_business_messaging`, `whatsapp_business_management`) |
+| Client Secret | developers.facebook.com → app → Configurações do app → Básico → Chave secreta do app |
+| WABA ID | app → WhatsApp → Configuração da API |
+| Verify Token | qualquer texto novo; o webhook da Meta não precisa ser reverificado, porque a URL do webhook do bot não muda |
+
+Os snapshots de versão do bot não guardam essa configuração. Depois de publicar, confira em `GET /v1/admin/bots/{id}` que a integração está `enabled=true` e `status=registered`, com a configuração preenchida.
