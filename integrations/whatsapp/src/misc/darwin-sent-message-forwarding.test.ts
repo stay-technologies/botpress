@@ -3,6 +3,7 @@ import { describe, test, expect, beforeEach, vi } from 'vitest'
 import { Image, Template, Language, Text } from 'whatsapp-api-js/messages'
 import { RawInteractiveMessage } from '../channels/message-types/raw-interactive'
 import { buildSentMessageEnvelope, forwardSentMessage, SentMessageParams } from './darwin-inbound-forwarding'
+import { CONVERSATION_CREDENTIAL, describeBothDestinations } from './both-destinations.suite'
 
 vi.mock('axios', () => ({
   default: {
@@ -11,8 +12,10 @@ vi.mock('axios', () => ({
 }))
 
 const isInboundForwardingEnabled = vi.fn()
+const isConversationForwardingEnabled = vi.fn()
 vi.mock('./feature-toggle', () => ({
   isInboundForwardingEnabled: (...args: unknown[]) => isInboundForwardingEnabled(...args),
+  isConversationForwardingEnabled: (...args: unknown[]) => isConversationForwardingEnabled(...args),
 }))
 
 const mockedAxiosPost = vi.mocked(axios.post)
@@ -272,3 +275,21 @@ describe('forwardSentMessage', () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining('connection refused'))
   })
 })
+
+describeBothDestinations(
+  [
+    {
+      name: 'forwardSentMessage',
+      gated: true,
+      run: (logger, overrides) =>
+        forwardSentMessage({
+          ...buildParams({ logger }),
+          url: URL,
+          apiKey: API_KEY,
+          conversationCredential: CONVERSATION_CREDENTIAL,
+          ...overrides,
+        }),
+    },
+  ],
+  { axiosPost: mockedAxiosPost, isInboundForwardingEnabled, isConversationForwardingEnabled }
+)

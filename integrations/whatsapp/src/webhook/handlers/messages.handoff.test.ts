@@ -12,6 +12,7 @@ vi.mock('.botpress', () => ({
 }))
 vi.mock('../../misc/darwin-forwarding-secrets', () => ({
   getDarwinForwardingSecrets: () => ({ url: 'https://darwin.example.com/inbound', apiKey: 'darwin-key' }),
+  getConversationPubSubCredential: () => undefined,
 }))
 const forwardInboundMessage = vi.fn()
 const forwardDelegatedInboundMessage = vi.fn()
