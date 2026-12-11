@@ -91,3 +91,15 @@ Se for mesmo voltar a versão ou reinstalar no Studio, tenha os quatro valores �
 | Verify Token | qualquer texto novo; o webhook da Meta não precisa ser reverificado, porque a URL do webhook do bot não muda |
 
 Os snapshots de versão do bot não guardam essa configuração. Depois de publicar, confira em `GET /v1/admin/bots/{id}` que a integração está `enabled=true` e `status=registered`, com a configuração preenchida.
+
+### ⚠️ Secret grande demais quebra a versão, e o erro vem mascarado
+
+O valor dos secrets tem um limite de tamanho na plataforma. Acima dele, o Botpress grava a versão mas não instala a função: toda chamada dá 502 e a integração não escreve **nenhuma** linha de log (nem "Whatsapp Registration"). Em 11/12/2026 a 1.8.0 saiu assim, com a chave JSON completa da service account (2.331 bytes) em `CONVERSATION_PUBSUB_CREDENTIAL`.
+
+- **O limite exato não é conhecido.** Com os outros 17 secrets como estavam, 1.916 bytes passou e 2.331 não. A folga é de no máximo ~415 bytes; um secret novo ou maior pode estourar de novo.
+- **`CONVERSATION_PUBSUB_CREDENTIAL` leva só os quatro campos que o código lê**, não a chave inteira:
+  ```bash
+  jq -c '{project_id,client_email,private_key,private_key_id}' <arquivo-da-chave>.json
+  ```
+- **Como o erro aparece.** Na criação da versão, a CLI repete a chamada depois do erro 5xx e termina com `version "X" already exists`: a versão existe, mas está quebrada. No redeploy da mesma versão, aparece `Could not update integration ... An unknown API error occurred`.
+- **Como confirmar e corrigir.** Faça o redeploy da mesma versão (integração privada aceita sobrescrever) com o secret suspeito menor. Sem `--secrets`, `bp deploy -y` mantém os valores já gravados. Depois confira que o webhook do bot deixou de responder 502.
