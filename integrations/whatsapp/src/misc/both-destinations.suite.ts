@@ -23,6 +23,7 @@ export type BothDestinationsCase = {
 type BothDestinationsMocks = {
   axiosPost: ReturnType<typeof vi.mocked<typeof axios.post>>
   isInboundForwardingEnabled: Mock
+  isConversationForwardingEnabled: Mock
 }
 
 function buildLogger() {
@@ -40,7 +41,7 @@ function isPubSub(url: unknown): boolean {
  * publisher runs against the mocked axios, told apart from the Darwin POST by its URL.
  */
 export function describeBothDestinations(cases: BothDestinationsCase[], mocks: BothDestinationsMocks): void {
-  const { axiosPost, isInboundForwardingEnabled } = mocks
+  const { axiosPost, isInboundForwardingEnabled, isConversationForwardingEnabled } = mocks
 
   const callsTo = (destination: 'pubsub' | 'darwin') =>
     axiosPost.mock.calls.filter(([url]) => isPubSub(url) === (destination === 'pubsub')).length
@@ -69,6 +70,7 @@ export function describeBothDestinations(cases: BothDestinationsCase[], mocks: B
       axiosPost.mockReset()
       axiosPost.mockResolvedValue({ status: 200 } as never)
       isInboundForwardingEnabled.mockResolvedValue(true)
+      isConversationForwardingEnabled.mockResolvedValue(true)
     })
 
     afterEach(() => {
@@ -134,7 +136,35 @@ export function describeBothDestinations(cases: BothDestinationsCase[], mocks: B
       })
     })
 
+    test('with the darwin-conversation gate off still delivers to Darwin once and publishes nothing', async () => {
+      isConversationForwardingEnabled.mockResolvedValue(false)
+
+      await run(buildLogger().logger)
+
+      expect({ pubsub: callsTo('pubsub'), darwin: callsTo('darwin') }).toEqual({ pubsub: 0, darwin: 1 })
+    })
+
+    test('consults the darwin-conversation gate once', async () => {
+      await run(buildLogger().logger)
+
+      expect(isConversationForwardingEnabled).toHaveBeenCalledTimes(1)
+    })
+
+    test('without the Darwin secrets does not consult the darwin-conversation gate', async () => {
+      await run(buildLogger().logger, { url: undefined })
+
+      expect(isConversationForwardingEnabled).not.toHaveBeenCalled()
+    })
+
     if (gated) {
+      test('with the Darwin gate off does not consult the darwin-conversation gate', async () => {
+        isInboundForwardingEnabled.mockResolvedValue(false)
+
+        await run(buildLogger().logger)
+
+        expect(isConversationForwardingEnabled).not.toHaveBeenCalled()
+      })
+
       test('with the gate off reaches neither destination', async () => {
         isInboundForwardingEnabled.mockResolvedValue(false)
 

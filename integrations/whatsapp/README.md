@@ -275,7 +275,8 @@ bp deploy --visibility private -y \
 > - `CHATBOT_BFF_API_KEY`: chave do chatbot-bff do Darwin (`CHATBOT_AUTH_SECRET` do lado dele).
 
 > Secret novo na v1.8.0 (FOU-1333), a informar no primeiro deploy dessa versão:
-> - `CONVERSATION_PUBSUB_CREDENTIAL`: chave JSON da conta `conv-botpress-publisher`, que só publica nos tópicos de mensagens e de status do darwin-conversation. Sem ele, a publicação no darwin-conversation fica desligada e o repasse ao Darwin segue igual. A chave é criada à mão (`gcloud iam service-accounts keys create`), nunca pelo Pulumi, e fica fora do repositório.
+> - `CONVERSATION_PUBSUB_CREDENTIAL`: chave JSON da conta `conv-botpress-publisher`, que só publica nos tópicos de mensagens e de status do darwin-conversation. Sem ele, a publicação no darwin-conversation fica desligada e o repasse ao Darwin segue igual.
+> - Antes de ligar, crie no Statsig a gate `botpress-whatsapp-conversation-forwarding`: ela decide, por usuário, a publicação no darwin-conversation, dentro do que a `botpress-whatsapp-events-forwarding` já repassa ao Darwin. Sem a gate criada, nada é publicado. A chave é criada à mão (`gcloud iam service-accounts keys create`), nunca pelo Pulumi, e fica fora do repositório.
 >
 > **Rotação da chave:** crie a chave nova, publique uma versão da integração com ela, faça o upgrade dos bots (passo 8) e só então apague a chave antiga (`gcloud iam service-accounts keys delete`). Os secrets são fixados no deploy: trocar a chave sem uma versão nova não tem efeito.
 

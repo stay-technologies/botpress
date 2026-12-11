@@ -38,7 +38,7 @@ Secrets usados: `DARWIN_INBOUND_URL`, `DARWIN_API_KEY` (ver bloco `secrets` em [
 
 Cada ponto de repasse (mensagem recebida, conversa delegada, echo, mensagem enviada pela Cloud API e status) publica o mesmo envelope **primeiro** no darwin-conversation, com `publishToConversation` ([`src/misc/conversation-forwarding.ts`](../src/misc/conversation-forwarding.ts)), e **depois** faz a entrega ao Darwin exatamente como antes. Regras de isolamento (ao mexer, **preserve**):
 
-- **Uma condição para os dois.** A gate é consultada uma vez por evento (a conversa delegada não consulta), e sem `DARWIN_INBOUND_URL`/`DARWIN_API_KEY` nenhum dos dois recebe: o darwin-conversation recebe só o que o Darwin recebe.
+- **O darwin-conversation recebe no máximo o que o Darwin recebe.** A gate do Darwin (`botpress-whatsapp-events-forwarding`) é consultada uma vez por evento (a conversa delegada não consulta), e sem ela ligada ou sem `DARWIN_INBOUND_URL`/`DARWIN_API_KEY` nenhum dos dois recebe. Só quando o Darwin recebe é que a gate própria do serviço novo, `botpress-whatsapp-conversation-forwarding`, decide se o evento também é publicado: com ela desligada, o Darwin recebe igual e nada é publicado. Ela permite ligar e desligar o serviço novo sem deploy; a comparação entre os dois lados vale para quem tem as duas gates ligadas.
 - **A publicação nunca impede nem repete a entrega ao Darwin.** Ela não lança, e o reenvio dela (até 3 tentativas de 800 ms, com 200 ms e 400 ms de espera) fica dentro de um prazo total de 3 s. Só a falha transitória (rede, prazo, 429, 5xx) é reenviada; um 4xx (chave, audiência ou tópico recusados) vai direto ao log. A entrega ao Darwin começa depois, no máximo 3 s após o início da publicação, com o mesmo prazo e as mesmas tentativas de antes.
 - **Formato.** Uma mensagem Pub/Sub por evento, com corpo `{ event, bot }` e atributos `executionTenantId=PROD`, `kind`, `wamid` e `receivedAt`. Mensagens vão ao tópico `conversation-whatsapp-inbound-event` com `orderingKey` igual ao BSUID do contato (o telefone só sem BSUID); status vão ao `conversation-whatsapp-delivery-status`, sem chave de ordenação.
 - **Autenticação sem dependência nova.** JWT auto-assinado (RS256) com a chave do secret `CONVERSATION_PUBSUB_CREDENTIAL`, no endpoint regional `us-central1-pubsub.googleapis.com`, pela API REST com o `axios`.
@@ -64,7 +64,7 @@ Secrets usados: `HANDOFF_API_KEY`, `DARWIN_DELEGATION_URL`, `CHATBOT_BFF_API_KEY
 
 ## Feature toggle (Statsig)
 
-O inbound forwarding é *gated* pela flag Statsig `botpress-whatsapp-events-forwarding`
+O inbound forwarding é *gated* pela flag Statsig `botpress-whatsapp-events-forwarding` (e a publicação no darwin-conversation, também pela `botpress-whatsapp-conversation-forwarding`)
 (constante `INBOUND_FORWARDING_GATE` em [`feature-toggle.ts`](../src/misc/feature-toggle.ts)).
 
 - `isGateEnabled(gate, userID, logger)` em [`statsig.ts`](../src/misc/statsig.ts) inicializa o SDK sob demanda.

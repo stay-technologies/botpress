@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { extractContactIdentifiers } from './bsuid-extraction'
 import { publishToConversation } from './conversation-forwarding'
-import { isInboundForwardingEnabled } from './feature-toggle'
+import { isConversationForwardingEnabled, isInboundForwardingEnabled } from './feature-toggle'
 import { WhatsAppEchoMessage, WhatsAppMessageEchoValue, WhatsAppMessageValue, WhatsAppStatusValue } from './types'
 import * as bp from '.botpress'
 
@@ -116,6 +116,19 @@ async function sendEnvelope(url: string, apiKey: string, envelope: DarwinEnvelop
     },
     timeout: POST_TIMEOUT_MS,
   })
+}
+
+/** Publishes to darwin-conversation only with its credential and its own gate on; never throws. */
+async function publishIfEnabled(
+  gateKey: string,
+  credential: string | undefined,
+  envelope: DarwinEnvelope,
+  logger: bp.Logger
+): Promise<void> {
+  if (!credential || !(await isConversationForwardingEnabled(gateKey, logger))) {
+    return
+  }
+  await publishToConversation({ credential, envelope, logger })
 }
 
 /**
@@ -311,7 +324,7 @@ export async function forwardInboundMessage(params: ForwardInboundMessageParams)
   }
 
   const envelope = buildInboundEnvelope(message, value, contact, logger)
-  await publishToConversation({ credential: conversationCredential, envelope, logger })
+  await publishIfEnabled(phone, conversationCredential, envelope, logger)
   await postEnvelope(url, apiKey, envelope, logger, 'inbound WhatsApp message')
 }
 
@@ -338,7 +351,7 @@ export async function forwardDelegatedInboundMessage(params: ForwardDelegatedInb
   let errMsg = 'Unknown error thrown'
   try {
     const envelope = buildInboundEnvelope(message, value, contact, logger)
-    await publishToConversation({ credential: conversationCredential, envelope, logger })
+    await publishIfEnabled(message.from, conversationCredential, envelope, logger)
     for (let attempt = 1; attempt <= DELEGATED_FORWARD_ATTEMPTS; attempt++) {
       try {
         await sendEnvelope(url, apiKey, envelope)
@@ -379,7 +392,7 @@ export async function forwardOutboundMessage(params: ForwardOutboundMessageParam
   }
 
   const envelope = buildOutboundEnvelope(echo, value, logger)
-  await publishToConversation({ credential: conversationCredential, envelope, logger })
+  await publishIfEnabled(phone, conversationCredential, envelope, logger)
   await postEnvelope(url, apiKey, envelope, logger, 'outbound WhatsApp message')
 }
 
@@ -420,7 +433,7 @@ export async function forwardSentMessage(params: ForwardSentMessageParams): Prom
     }
 
     const envelope = buildSentMessageEnvelope(params)
-    await publishToConversation({ credential: conversationCredential, envelope, logger })
+    await publishIfEnabled(gateKey, conversationCredential, envelope, logger)
     await postEnvelope(url, apiKey, envelope, logger, 'sent WhatsApp message')
   } catch (thrown: unknown) {
     const errMsg = thrown instanceof Error ? thrown.message : 'Unknown error thrown'
@@ -452,6 +465,6 @@ export async function forwardStatus(params: ForwardStatusParams): Promise<void> 
   }
 
   const envelope = buildStatusEnvelope(status, metadata, logger)
-  await publishToConversation({ credential: conversationCredential, envelope, logger })
+  await publishIfEnabled(phone, conversationCredential, envelope, logger)
   await postEnvelope(url, apiKey, envelope, logger, 'WhatsApp delivery status')
 }

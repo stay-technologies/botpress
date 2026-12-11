@@ -1,5 +1,10 @@
 import { describe, test, expect, beforeEach, vi } from 'vitest'
-import { isInboundForwardingEnabled, INBOUND_FORWARDING_GATE } from './feature-toggle'
+import {
+  isConversationForwardingEnabled,
+  isInboundForwardingEnabled,
+  CONVERSATION_FORWARDING_GATE,
+  INBOUND_FORWARDING_GATE,
+} from './feature-toggle'
 
 const isGateEnabled = vi.fn()
 
@@ -36,5 +41,33 @@ describe('isInboundForwardingEnabled', () => {
     const result = await isInboundForwardingEnabled(PHONE, logger as never)
 
     expect(result).toBe(true)
+  })
+})
+
+describe('isConversationForwardingEnabled', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  test('delegates to isGateEnabled with the darwin-conversation gate and the identifier as userID', async () => {
+    isGateEnabled.mockResolvedValue(false)
+    const { logger } = buildLogger()
+
+    await isConversationForwardingEnabled(PHONE, logger as never)
+
+    expect(isGateEnabled).toHaveBeenCalledWith(CONVERSATION_FORWARDING_GATE, PHONE, logger)
+  })
+
+  test('returns the result of isGateEnabled', async () => {
+    isGateEnabled.mockResolvedValue(true)
+    const { logger } = buildLogger()
+
+    const result = await isConversationForwardingEnabled(PHONE, logger as never)
+
+    expect(result).toBe(true)
+  })
+
+  test('uses a gate of its own, apart from the Darwin forwarding gate', () => {
+    expect(CONVERSATION_FORWARDING_GATE).not.toBe(INBOUND_FORWARDING_GATE)
   })
 })

@@ -54,7 +54,7 @@ Tudo que não estiver listado aqui vem do upstream `botpress/botpress` — evite
 - Não quebrar o contrato do upstream sem necessidade. Versão segue o README: **patch** para correção sem mudança de contrato, **minor** para capacidade nova retrocompatível (action, evento, tag ou secret novos), **major** só para quebra de contrato (remover ou mudar action/event/config existente).
 - Toda customização Stay fica isolada em módulo próprio em `src/misc/` e é plugada nos handlers — não espalhe lógica Stay dentro do código herdado.
 - Forwarding é **best-effort**: nunca lançar para o hot path do bot.
-- A publicação no darwin-conversation roda antes da entrega ao Darwin e nunca a impede nem a repete; os dois usam a mesma condição (gate + secrets do Darwin).
+- A publicação no darwin-conversation roda antes da entrega ao Darwin e nunca a impede nem a repete. Ela só acontece quando o Darwin recebe (gate `botpress-whatsapp-events-forwarding` + secrets do Darwin) e a gate própria `botpress-whatsapp-conversation-forwarding` está ligada.
 
 ## Como fazer o deploy
 

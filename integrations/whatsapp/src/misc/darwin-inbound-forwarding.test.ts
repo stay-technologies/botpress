@@ -17,8 +17,10 @@ vi.mock('axios', () => ({
 }))
 
 const isInboundForwardingEnabled = vi.fn()
+const isConversationForwardingEnabled = vi.fn()
 vi.mock('./feature-toggle', () => ({
   isInboundForwardingEnabled: (...args: unknown[]) => isInboundForwardingEnabled(...args),
+  isConversationForwardingEnabled: (...args: unknown[]) => isConversationForwardingEnabled(...args),
 }))
 
 const mockedAxiosPost = vi.mocked(axios.post)
@@ -763,5 +765,5 @@ describeBothDestinations(
         }),
     },
   ],
-  { axiosPost: mockedAxiosPost, isInboundForwardingEnabled }
+  { axiosPost: mockedAxiosPost, isInboundForwardingEnabled, isConversationForwardingEnabled }
 )
