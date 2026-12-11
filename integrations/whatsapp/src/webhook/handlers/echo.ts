@@ -1,3 +1,4 @@
+import { getConversationPubSubCredential } from '../../misc/darwin-forwarding-secrets'
 import { forwardOutboundMessage } from '../../misc/darwin-inbound-forwarding'
 import { safeFormatPhoneNumber } from '../../misc/phone-number-to-whatsapp'
 import { WhatsAppMessageEchoValue, WhatsAppEchoMessage } from '../../misc/types'
@@ -72,6 +73,7 @@ export const echoHandler = async (
   await forwardOutboundMessage({
     url: bp.secrets.DARWIN_INBOUND_URL,
     apiKey: bp.secrets.DARWIN_API_KEY,
+    conversationCredential: getConversationPubSubCredential(),
     phone: echo.to,
     echo,
     value,
