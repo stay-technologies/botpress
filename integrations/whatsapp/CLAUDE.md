@@ -4,13 +4,11 @@ Fork **privado** da integração oficial `whatsapp` do Botpress, mantido pela St
 (`@stay/whatsapp-stay`). Mantém todo o comportamento original e adiciona capacidades
 de produto (WhatsApp Flows, BSUID) e integração com o **Darwin** (forwarding de eventos).
 
-Este arquivo é um **índice**. O detalhe vive nos docs/arquivos linkados — abra o que for relevant à sua tarefa.
-
-## 🚨 Regra de ouro: NUNCA faça deploy sem permissão explícita do dev
+## 🚨 Deploy real só com autorização explícita do dev, a cada deploy
 
 Publicar uma versão é irreversível (não há *unpublish*) e afeta o workspace inteiro.
-Você pode editar, buildar, rodar checks e até `--dryRun`. **Deploy real (`bp deploy` sem `--dryRun`)
-exige autorização explícita do dev, para cada deploy.** Autorização anterior não vale para o próximo.
+Edite, rode checks, build e `bp deploy --dryRun` à vontade. Para `bp deploy` sem `--dryRun`,
+pare e peça autorização ao dev para **aquele** deploy; uma autorização anterior não vale para o próximo.
 
 ## O que este fork adiciona (mapa)
 
@@ -23,54 +21,31 @@ exige autorização explícita do dev, para cada deploy.** Autorização anterio
 | Handoff de conversa com o **Darwin** (action `delegateToDarwin`, rota `POST /handoff`, tags `handoffOwner`/`handoffResult`, devolução por mensagem injetada) | [`src/misc/darwin-handoff.ts`](src/misc/darwin-handoff.ts) | [docs/stay-customizations.md](docs/stay-customizations.md#handoff-de-conversa-com-o-darwin) |
 | Feature toggle via **Statsig** | [`src/misc/feature-toggle.ts`](src/misc/feature-toggle.ts), [`statsig.ts`](src/misc/statsig.ts) | [docs/stay-customizations.md](docs/stay-customizations.md#feature-toggle-statsig) |
 
-Arquitetura das customizações Stay: **[docs/stay-customizations.md](docs/stay-customizations.md)**.
-Tudo que não estiver listado aqui vem do upstream `botpress/botpress` — evite divergir sem motivo.
-
-## Estrutura
-
-- `src/actions/` — actions expostas ao bot (inclui `start-flow.ts`).
-- `src/channels/` — renderização de mensagens de saída por tipo.
-- `src/webhook/handlers/` — entrada dos eventos do Meta (`messages`, `echo`, `status`, `oauth`, `sandbox`). **Pontos onde o forwarding p/ Darwin está plugado.**
-- `src/misc/` — utilidades + módulos Stay (BSUID, Darwin, Statsig).
-- `integration.definition.ts` — nome, versão, config, **secrets** e schemas. Fonte da verdade do contrato.
+Os forwarders são plugados nos handlers de `src/webhook/handlers/` (entrada dos eventos da Meta).
+`integration.definition.ts` é a fonte da verdade do contrato: versão, config, secrets e schemas.
+O que não está no mapa vem do upstream `botpress/botpress`: mantenha-o igual ao upstream.
 
 ## Como fazer alterações
 
-1. Descubra o arquivo pelo mapa acima. Se mexe em forwarding/toggle/identidade, **leia [docs/stay-customizations.md](docs/stay-customizations.md) antes** — há invariantes (best-effort, fail-safe) que precisam ser preservados.
-2. Escreva o código seguindo o estilo do entorno. Custom sempre com **teste** (`*.test.ts` ao lado — vitest).
-3. Rode localmente, do diretório da integração:
-   ```bash
-   cd integrations/whatsapp
-   pnpm run test          # vitest
-   pnpm run check:type    # tsc --noEmit
-   pnpm run check:bplint  # bp lint
-   pnpm run build         # bp add -y && bp build
-   ```
-4. Secret novo? Declare em `integration.definition.ts` (bloco `secrets`) e documente no README + no comando de deploy.
-5. Regras de teste (do CLAUDE global): **adicionar** testes/asserções é livre; **modificar/remover** setup ou asserções existentes exige autorização do dev.
+1. Ache o arquivo pelo mapa. Mexeu em forwarding, toggle ou identidade? Leia antes
+   [docs/stay-customizations.md](docs/stay-customizations.md): ele tem os invariantes (best-effort, fail-safe).
+2. Siga o estilo do entorno. Todo código Stay leva **teste** vitest ao lado (`*.test.ts`).
+3. Terminado quando `pnpm run test`, `check:type`, `check:bplint` e `build` passam no diretório da integração.
+4. Secret novo ou alterado: declare em `integration.definition.ts`, documente no README e mantenha o valor
+   **pequeno** (veja [Limite de tamanho dos secrets](README.md#limite-de-tamanho-dos-secrets)).
 
 ### Convenções
 
-- Não quebrar o contrato do upstream sem necessidade. Versão segue o README: **patch** para correção sem mudança de contrato, **minor** para capacidade nova retrocompatível (action, evento, tag ou secret novos), **major** só para quebra de contrato (remover ou mudar action/event/config existente).
-- Toda customização Stay fica isolada em módulo próprio em `src/misc/` e é plugada nos handlers — não espalhe lógica Stay dentro do código herdado.
-- Forwarding é **best-effort**: nunca lançar para o hot path do bot.
-- A publicação no darwin-conversation roda antes da entrega ao Darwin e nunca a impede nem a repete. Ela só acontece quando o Darwin recebe (gate `botpress-whatsapp-events-forwarding` + secrets do Darwin) e a gate própria `botpress-whatsapp-conversation-forwarding` está ligada.
+- Versão segue o README: **patch** para correção sem mudança de contrato, **minor** para capacidade nova retrocompatível (action, evento, tag ou secret novos), **major** só para quebra de contrato (remover ou mudar action/event/config existente).
+- Toda customização Stay fica isolada em módulo próprio em `src/misc/` e é plugada nos handlers; o código herdado fica como no upstream.
+- Forwarding é **best-effort**: falha vira log, e o hot path do bot segue.
+- A publicação no darwin-conversation roda antes da entrega ao Darwin e nunca a impede nem a repete. Ela só acontece quando o Darwin recebe (gate `botpress-whatsapp-events-forwarding` + secrets do Darwin) e a gate própria `botpress-whatsapp-conversation-forwarding` está ligada. Ela só loga falhas: o sucesso se confere nos logs do Cloud Run `darwin-conversation`.
 
-## Como fazer o deploy
+## Deploy, upgrade e rollback
 
-Runbook completo (pré-requisitos, login, bump, dry-run, deploy, upgrade dos bots, rollback):
-**[README.md → "Deploy de uma nova versão"](README.md#deploy-de-uma-nova-versão)**.
+Siga o runbook do **[README → "Deploy de uma nova versão"](README.md#deploy-de-uma-nova-versão)**, ou a skill
+[`whatsapp-stay-deploy`](../../.claude/skills/whatsapp-stay-deploy/SKILL.md), que embute o pedido de autorização.
+Leia no README, antes de agir:
 
-Fluxo guiado e com o *gate* de permissão embutido: skill **[`whatsapp-stay-deploy`](../../.claude/skills/whatsapp-stay-deploy/SKILL.md)**.
-
-Resumo (o detalhe está no README — não pule etapas):
-
-1. Bump da versão em `integration.definition.ts` (SemVer).
-2. `check:type` + `check:bplint` + `test` verdes → `pnpm run build`.
-3. `bp profiles active` → confirme o **workspace correto**.
-4. `bp deploy --dryRun --visibility private -y --secrets ...` → precisa passar.
-5. **PARE e peça autorização explícita ao dev.**
-6. Só então `bp deploy --visibility private -y --secrets <reais>`.
-7. Avise os donos dos bots (upgrade não é automático).
-
-> Deploy publica no **workspace**, não nos bots. Cada bot faz upgrade manual da versão.
+- **Deploy com secret novo ou maior:** [Limite de tamanho dos secrets](README.md#limite-de-tamanho-dos-secrets). Um secret grande demais publica uma versão quebrada (502 sem log, mascarado como `already exists`).
+- **Trocar a versão de um bot, inclusive para voltar:** [§9 Rollback](README.md#9-rollback). Rollback é para frente (revert + bump + upgrade); downgrade ou reinstalação no Studio apaga a conexão com a Meta.

@@ -266,8 +266,10 @@ bp deploy --visibility private -y \
   --secrets HANDOFF_API_KEY=<valor-real> \
   --secrets DARWIN_DELEGATION_URL=<valor-real> \
   --secrets CHATBOT_BFF_API_KEY=<valor-real> \
-  --secrets CONVERSATION_PUBSUB_CREDENTIAL="$(cat <caminho-da-chave>.json)"
+  --secrets CONVERSATION_PUBSUB_CREDENTIAL="$(jq -c '{project_id,client_email,private_key,private_key_id}' <caminho-da-chave>.json)"
 ```
+
+No deploy real, passe só os secrets novos ou alterados: os já gravados ficam `unchanged`. Passar `placeholder` num secret existente sobrescreve o valor real.
 
 > Secrets novos na v1.7.0 (FOU-1287), a informar no primeiro deploy dessa versão:
 > - `HANDOFF_API_KEY`: chave que o Darwin envia no header `x-api-key` da rota `POST /handoff`.
@@ -275,7 +277,7 @@ bp deploy --visibility private -y \
 > - `CHATBOT_BFF_API_KEY`: chave do chatbot-bff do Darwin (`CHATBOT_AUTH_SECRET` do lado dele).
 
 > Secret novo na v1.8.0 (FOU-1333), a informar no primeiro deploy dessa versão:
-> - `CONVERSATION_PUBSUB_CREDENTIAL`: chave JSON da conta `conv-botpress-publisher`, que só publica nos tópicos de mensagens e de status do darwin-conversation. Sem ele, a publicação no darwin-conversation fica desligada e o repasse ao Darwin segue igual.
+> - `CONVERSATION_PUBSUB_CREDENTIAL`: os quatro campos que o código lê da chave JSON da conta `conv-botpress-publisher` (veja [Limite de tamanho dos secrets](#limite-de-tamanho-dos-secrets)), que só publica nos tópicos de mensagens e de status do darwin-conversation. Sem ele, a publicação no darwin-conversation fica desligada e o repasse ao Darwin segue igual.
 > - Antes de ligar, crie no Statsig a gate `botpress-whatsapp-conversation-forwarding`: ela decide, por usuário, a publicação no darwin-conversation, dentro do que a `botpress-whatsapp-events-forwarding` já repassa ao Darwin. Sem a gate criada, nada é publicado. A chave é criada à mão (`gcloud iam service-accounts keys create`), nunca pelo Pulumi, e fica fora do repositório.
 >
 > **Rotação da chave:** crie a chave nova, publique uma versão da integração com ela, faça o upgrade dos bots (passo 8) e só então apague a chave antiga (`gcloud iam service-accounts keys delete`). Os secrets são fixados no deploy: trocar a chave sem uma versão nova não tem efeito.
@@ -284,6 +286,15 @@ A CLI:
 1. Faz upload do bundle.
 2. Registra a nova versão da integração no workspace ativo.
 3. Retorna o ID e a versão publicada.
+
+### Limite de tamanho dos secrets
+
+O valor dos secrets tem um limite de tamanho na plataforma. Acima dele, o Botpress grava a versão mas não instala a função: toda chamada dá 502 e a integração não escreve **nenhuma** linha de log (nem "Whatsapp Registration"). Em 11/12/2026 a 1.8.0 saiu assim, com a chave JSON completa da service account (2.331 bytes) em `CONVERSATION_PUBSUB_CREDENTIAL`.
+
+- **O limite exato não é conhecido.** Com os outros 17 secrets como estavam, 1.916 bytes passou e 2.331 não. A folga é de no máximo ~415 bytes; um secret novo ou maior pode estourar de novo.
+- **`CONVERSATION_PUBSUB_CREDENTIAL` leva só os quatro campos que o código lê:** `jq -c '{project_id,client_email,private_key,private_key_id}' <arquivo-da-chave>.json`.
+- **Como o erro aparece.** Na criação da versão, a CLI repete a chamada depois do erro 5xx e termina com `version "X" already exists`: a versão existe, mas está quebrada. No redeploy da mesma versão, aparece `Could not update integration ... An unknown API error occurred`.
+- **Como confirmar e corrigir.** Faça o redeploy da mesma versão (integração privada aceita sobrescrever) com o secret suspeito menor. Sem `--secrets`, `bp deploy -y` mantém os valores já gravados. Depois confira que o webhook do bot deixou de responder 502.
 
 > ⚠️ **Cuidado com secrets em shell history.** Use `set +o history` no zsh/bash antes do comando, ou exporte os secrets como variáveis de ambiente e referencie-as (`--secrets POSTHOG_KEY="$POSTHOG_KEY"`).
 
@@ -322,13 +333,27 @@ Após o deploy, avise os donos de bots que usam o `whatsapp-stay` com:
 
 ## 9. Rollback
 
-Não há "unpublish" de uma versão deployada. Para reverter:
+Não há "unpublish" de uma versão deployada. O rollback padrão é **para frente**:
 
-1. Identifique a última versão estável anterior.
-2. Em cada bot afetado, faça o downgrade da referência da integração para essa versão (via Studio ou bot-as-code).
-3. Publique uma versão de correção (`patch`) com o bump e o fix, e refaça o ciclo.
+1. Na `master`, reverta os commits da versão com problema (`git revert`).
+2. Suba a versão (bump de patch, por exemplo 1.8.0 → 1.8.1), publique pelos passos 5 a 7 e faça o **upgrade** de cada bot para ela (passo 8).
 
-Por isso o `--dryRun` e os testes são obrigatórios antes do deploy real.
+O código volta a ser o da versão anterior, e a configuração do bot fica como está.
+
+### Downgrade no Studio apaga a conexão com a Meta
+
+Voltar a integração para uma versão anterior no bot (Studio) ou reinstalá-la **apaga a configuração de conexão com a Meta**: Verify Token, Access Token, Client Secret e WABA ID. A integração fica `enabled=false` e `registration_failed`, e todo envio ao WhatsApp falha com 502. Em 11/12/2026, no rollback 1.8.0 → 1.7.0, o "Stay Chatbot" ficou sem enviar até a configuração ser preenchida de novo. Os snapshots de versão do bot não guardam essa configuração.
+
+Use o downgrade só com os quatro valores à mão, para colar logo depois:
+
+| Campo | Onde fica na Meta |
+|---|---|
+| Access Token | Configurações do negócio → Usuários do sistema → gerar novo token (`whatsapp_business_messaging`, `whatsapp_business_management`) |
+| Client Secret | developers.facebook.com → app → Configurações do app → Básico → Chave secreta do app |
+| WABA ID | app → WhatsApp → Configuração da API |
+| Verify Token | qualquer texto novo; o webhook da Meta não precisa ser reverificado, porque a URL do webhook do bot não muda |
+
+Depois de publicar o bot, confira em `GET /v1/admin/bots/{id}` que a integração está `enabled=true` e `status=registered`, com a configuração preenchida.
 
 ---
 
