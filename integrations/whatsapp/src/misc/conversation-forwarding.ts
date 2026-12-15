@@ -4,7 +4,7 @@ import { repeat } from '../repeat'
 import type { DarwinEnvelope } from './darwin-inbound-forwarding'
 import * as bp from '.botpress'
 
-// Pub/Sub only guarantees ordering between publishes that reach the same region.
+// Regional endpoint kept from when messages were published with an ordering key.
 const PUBSUB_REGION = 'us-central1'
 const PUBSUB_BASE_URL = `https://${PUBSUB_REGION}-pubsub.googleapis.com/v1`
 const PUBSUB_AUDIENCE = 'https://pubsub.googleapis.com/'
@@ -34,7 +34,6 @@ type AttemptFailure = {
 type PubSubMessage = {
   data: string
   attributes: Record<string, string>
-  orderingKey?: string
 }
 
 const REQUIRED_KEY_FIELDS = ['project_id', 'client_email', 'private_key', 'private_key_id'] as const
@@ -47,7 +46,7 @@ export type PublishToConversationParams = {
 
 /**
  * Best-effort publish of a Darwin envelope to the darwin-conversation topics: messages to the
- * messages topic (ordered by contact), statuses to the status topic. Never throws. Without the
+ * messages topic, statuses to the status topic. Never throws. Without the
  * credential publishing is turned off silently; an unusable credential or a publish that still
  * fails after the retries is logged with the wamids and the reason.
  */
@@ -131,22 +130,16 @@ async function publishToTopic(
 }
 
 function toPubSubMessage(event: ForwardedEvent, bot: DarwinEnvelope['bot'], receivedAt: string): PubSubMessage {
-  const status = isStatus(event)
-  const message: PubSubMessage = {
+  // No ordering key: the subscription no longer orders, and a key idle for minutes slows the publish.
+  return {
     data: Buffer.from(JSON.stringify({ event, bot })).toString('base64'),
     attributes: {
       executionTenantId: EXECUTION_TENANT,
-      kind: status ? 'status' : 'message',
+      kind: isStatus(event) ? 'status' : 'message',
       wamid: event.wamid,
       receivedAt,
     },
   }
-  // BSUID first: it exists even when the contact's phone is hidden.
-  const orderingKey = !status && 'sender' in event ? (event.sender.bsuid ?? event.sender.phone) : null
-  if (orderingKey) {
-    message.orderingKey = orderingKey
-  }
-  return message
 }
 
 /** One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure, if any. */
