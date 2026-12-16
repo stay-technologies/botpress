@@ -11,9 +11,18 @@ jobs:
       checks: read
       statuses: read
     steps:
+      # `uses: upsidr/merge-gatekeeper@v1` builds its image from Docker Hub before any step runs, and Docker Hub
+      # rate-limits the runners (429). Same action, built here with the base image from Google's mirror.
+      - name: Build Merge Gatekeeper from the GCP mirror
+        run: |
+          docker pull mirror.gcr.io/library/golang:1.16.7-alpine
+          docker tag mirror.gcr.io/library/golang:1.16.7-alpine golang:1.16.7-alpine
+          git clone --quiet --depth 1 --branch v1 https://github.com/upsidr/merge-gatekeeper
+          docker build --tag merge-gatekeeper merge-gatekeeper
       - name: Check All
-        uses: upsidr/merge-gatekeeper@v1
-        with:
-          timeout: 900 # 15 minutes
-          token: ${{ secrets.GITHUB_TOKEN }}
-          self: check-all
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docker run --rm --env GITHUB_REPOSITORY merge-gatekeeper validate \
+            --token="$GITHUB_TOKEN" --self=check-all --interval=5 --ref="$HEAD_SHA" --timeout=900 # 15 minutes
