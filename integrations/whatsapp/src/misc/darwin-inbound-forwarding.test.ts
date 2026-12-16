@@ -1,12 +1,18 @@
 import axios from 'axios'
-import { describe, test, expect, beforeEach, vi } from 'vitest'
+import https from 'node:https'
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   buildInboundEnvelope,
   buildOutboundEnvelope,
   buildStatusEnvelope,
   forwardInboundMessage,
 } from './darwin-inbound-forwarding'
-import { forwardDelegatedInboundMessage, forwardOutboundMessage, forwardStatus } from './darwin-inbound-forwarding'
+import {
+  forwardDelegatedInboundMessage,
+  forwardOutboundMessage,
+  forwardStatus,
+  warmUpConversationPublish,
+} from './darwin-inbound-forwarding'
 import { CONVERSATION_CREDENTIAL, describeBothDestinations } from './both-destinations.suite'
 import { WhatsAppEchoMessage, WhatsAppMessageEchoValue, WhatsAppMessageValue, WhatsAppStatusValue } from './types'
 
@@ -767,3 +773,56 @@ describeBothDestinations(
   ],
   { axiosPost: mockedAxiosPost, isInboundForwardingEnabled, isConversationForwardingEnabled }
 )
+
+describe('warmUpConversationPublish', () => {
+  beforeEach(() => {
+    isConversationForwardingEnabled.mockReset()
+    vi.spyOn(https, 'get').mockReturnValue({ on: vi.fn(), setTimeout: vi.fn() } as never)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  test('opens the connection when the credential is set and the gate is on', async () => {
+    isConversationForwardingEnabled.mockResolvedValue(true)
+    const { logger } = buildLogger()
+
+    await warmUpConversationPublish(PHONE, CONVERSATION_CREDENTIAL, logger as never)
+
+    expect(https.get).toHaveBeenCalledTimes(1)
+  })
+
+  test('consults the gate with the given key', async () => {
+    isConversationForwardingEnabled.mockResolvedValue(true)
+    const { logger } = buildLogger()
+
+    await warmUpConversationPublish(PHONE, CONVERSATION_CREDENTIAL, logger as never)
+
+    expect(isConversationForwardingEnabled).toHaveBeenCalledWith(PHONE, logger)
+  })
+
+  test('does not open the connection when the gate is off', async () => {
+    isConversationForwardingEnabled.mockResolvedValue(false)
+    const { logger } = buildLogger()
+
+    await warmUpConversationPublish(PHONE, CONVERSATION_CREDENTIAL, logger as never)
+
+    expect(https.get).not.toHaveBeenCalled()
+  })
+
+  test('does not consult the gate without the credential', async () => {
+    const { logger } = buildLogger()
+
+    await warmUpConversationPublish(PHONE, undefined, logger as never)
+
+    expect(isConversationForwardingEnabled).not.toHaveBeenCalled()
+  })
+
+  test('does not throw when the gate check rejects', async () => {
+    isConversationForwardingEnabled.mockRejectedValue(new Error('statsig down'))
+    const { logger } = buildLogger()
+
+    await expect(warmUpConversationPublish(PHONE, CONVERSATION_CREDENTIAL, logger as never)).resolves.toBeUndefined()
+  })
+})

@@ -1,7 +1,8 @@
 import axios from 'axios'
 import { generateKeyPairSync, verify } from 'node:crypto'
+import https from 'node:https'
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest'
-import { publishToConversation } from './conversation-forwarding'
+import { openConversationConnection, publishToConversation } from './conversation-forwarding'
 import { DarwinEnvelope } from './darwin-inbound-forwarding'
 
 vi.mock('axios', () => ({
@@ -135,6 +136,14 @@ describe('publishToConversation', () => {
         wamid: 'wamid.TEST3',
         receivedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
       })
+    })
+
+    test('publishes over a keep-alive connection that stays open 60 s idle', async () => {
+      const { logger } = buildLogger()
+      await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+      const { httpsAgent } = mockedAxiosPost.mock.calls[0]![2] as { httpsAgent: https.Agent }
+      expect(httpsAgent.options).toMatchObject({ keepAlive: true, timeout: 60_000 })
     })
 
     test('sends no ordering key, with or without a BSUID', async () => {
@@ -377,5 +386,57 @@ describe('publishToConversation', () => {
         expect(error.mock.calls[0]![0]).toEqual(expect.stringContaining(reason))
       }
     )
+  })
+})
+
+describe('openConversationConnection', () => {
+  const request = { on: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn() }
+
+  beforeEach(() => {
+    vi.spyOn(https, 'get').mockReturnValue(request as never)
+    mockedAxiosPost.mockReset()
+    mockedAxiosPost.mockResolvedValue({ data: { messageIds: ['1'] } })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  test('opens the connection on the regional endpoint with the agent the publish uses', async () => {
+    const { logger } = buildLogger()
+    const envelope = envelopeOf([messageEvent('wamid.TEST3', { phone: '5511999999999', bsuid: null })])
+    await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+    openConversationConnection()
+
+    const { httpsAgent } = mockedAxiosPost.mock.calls[0]![2] as { httpsAgent: https.Agent }
+    expect(https.get).toHaveBeenCalledWith(
+      'https://us-central1-pubsub.googleapis.com/v1',
+      { agent: httpsAgent },
+      expect.any(Function)
+    )
+  })
+
+  test('reads the response through, which frees the connection for the publish', () => {
+    openConversationConnection()
+    const onResponse = vi.mocked(https.get).mock.calls[0]![2] as unknown as (response: { resume: () => void }) => void
+    const response = { resume: vi.fn() }
+    onResponse(response)
+
+    expect(response.resume).toHaveBeenCalledTimes(1)
+  })
+
+  test('swallows a connection error', () => {
+    openConversationConnection()
+
+    expect(request.on).toHaveBeenCalledWith('error', expect.any(Function))
+  })
+
+  test('destroys the request when it stays silent for the attempt timeout', () => {
+    openConversationConnection()
+    const [timeoutMs, onTimeout] = request.setTimeout.mock.calls.at(-1) as [number, () => void]
+    onTimeout()
+
+    expect({ timeoutMs, destroyed: request.destroy.mock.calls.length > 0 }).toEqual({ timeoutMs: 800, destroyed: true })
   })
 })

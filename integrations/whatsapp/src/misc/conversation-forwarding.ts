@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { createSign } from 'node:crypto'
+import https from 'node:https'
 import { repeat } from '../repeat'
 import type { DarwinEnvelope } from './darwin-inbound-forwarding'
 import * as bp from '.botpress'
@@ -16,6 +17,9 @@ const MAX_ATTEMPTS = 3
 // 3 attempts × 800 ms + 200 ms + 400 ms of backoff = the 3 s total publishing deadline.
 const ATTEMPT_TIMEOUT_MS = 800
 const FIRST_BACKOFF_MS = 200
+// The default Node agent drops an idle connection after 5 s; Google closes it at 240 s.
+const IDLE_CONNECTION_MS = 60_000
+const pubSubAgent = new https.Agent({ keepAlive: true, timeout: IDLE_CONNECTION_MS })
 
 type ForwardedEvent = DarwinEnvelope['events'][number]
 
@@ -142,6 +146,16 @@ function toPubSubMessage(event: ForwardedEvent, bot: DarwinEnvelope['bot'], rece
   }
 }
 
+/**
+ * Opens the Pub/Sub connection ahead of a publish, which then skips the ~150 ms handshake.
+ * Unauthenticated request (Google answers 404); nothing is published. Never throws.
+ */
+export function openConversationConnection(): void {
+  const request = https.get(PUBSUB_BASE_URL, { agent: pubSubAgent }, (response) => response.resume())
+  request.on('error', () => {})
+  request.setTimeout(ATTEMPT_TIMEOUT_MS, () => request.destroy())
+}
+
 /** One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure, if any. */
 async function attemptPublish(url: string, body: unknown, key: PublisherKey): Promise<AttemptFailure | undefined> {
   const controller = new AbortController()
@@ -153,6 +167,7 @@ async function attemptPublish(url: string, body: unknown, key: PublisherKey): Pr
         'Content-Type': 'application/json',
       },
       signal: controller.signal,
+      httpsAgent: pubSubAgent,
     })
     return undefined
   } catch (thrown: unknown) {
