@@ -137,28 +137,11 @@ describe('publishToConversation', () => {
       })
     })
 
-    test('orders by the phone when the event has no BSUID', async () => {
+    test('sends no ordering key, with or without a BSUID', async () => {
       const { logger } = buildLogger()
       await publishToConversation({ credential: buildCredential(), envelope, logger })
 
-      expect(publishedCall(0).messages[0]!.orderingKey).toBe('5511999999999')
-    })
-
-    test('orders by the BSUID when the event has BSUID and phone', async () => {
-      const { logger } = buildLogger()
-      await publishToConversation({ credential: buildCredential(), envelope, logger })
-
-      expect(publishedCall(0).messages[1]!.orderingKey).toBe('BR.TEST11')
-    })
-  })
-
-  describe('given a contact with the phone hidden', () => {
-    test('orders by the BSUID', async () => {
-      const { logger } = buildLogger()
-      const envelope = envelopeOf([messageEvent('wamid.TEST10', { phone: null, bsuid: 'BR.TEST10' })])
-      await publishToConversation({ credential: buildCredential(), envelope, logger })
-
-      expect(publishedCall(0).messages[0]!.orderingKey).toBe('BR.TEST10')
+      expect(publishedCall(0).messages.map((message) => message.orderingKey)).toEqual([undefined, undefined])
     })
   })
 
