@@ -156,18 +156,31 @@ export function openConversationConnection(): void {
   request.setTimeout(ATTEMPT_TIMEOUT_MS, () => request.destroy())
 }
 
-/** One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure, if any. */
+/**
+ * One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure, if any.
+ * A kept connection the server already closed is retried at once on a new one, inside the same time
+ * bound: waiting does not help there, and the request never reached Pub/Sub.
+ */
 async function attemptPublish(url: string, body: unknown, key: PublisherKey): Promise<AttemptFailure | undefined> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS)
-  try {
-    await axios.post(url, body, {
+  const send = () =>
+    axios.post(url, body, {
       headers: {
         Authorization: `Bearer ${signAccessToken(key)}`,
         'Content-Type': 'application/json',
       },
       signal: controller.signal,
       httpsAgent: pubSubAgent,
+      // Without redirects axios exposes Node's own request, whose `reusedSocket` isDeadKeptConnection reads.
+      maxRedirects: 0,
+    })
+  try {
+    await send().catch((thrown: unknown) => {
+      if (!isDeadKeptConnection(thrown)) {
+        throw thrown
+      }
+      return send()
     })
     return undefined
   } catch (thrown: unknown) {
@@ -198,6 +211,15 @@ function signAccessToken(key: PublisherKey): string {
   const unsigned = `${toBase64Url(header)}.${toBase64Url(claims)}`
   const signature = createSign('RSA-SHA256').update(unsigned).sign(key.private_key, 'base64url')
   return `${unsigned}.${signature}`
+}
+
+/** Node's keep-alive race: the agent handed out a pooled connection that the server had already closed. */
+function isDeadKeptConnection(thrown: unknown): boolean {
+  if (typeof thrown !== 'object' || thrown === null) {
+    return false
+  }
+  const { code, request } = thrown as { code?: unknown; request?: { reusedSocket?: unknown } }
+  return request?.reusedSocket === true && (code === 'ECONNRESET' || code === 'EPIPE')
 }
 
 function httpStatusOf(thrown: unknown): number | undefined {

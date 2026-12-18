@@ -146,6 +146,13 @@ describe('publishToConversation', () => {
       expect(httpsAgent.options).toMatchObject({ keepAlive: true, timeout: 60_000 })
     })
 
+    test('follows no redirect, so a failure carries the request of the connection it used', async () => {
+      const { logger } = buildLogger()
+      await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+      expect(mockedAxiosPost.mock.calls[0]![2]).toMatchObject({ maxRedirects: 0 })
+    })
+
     test('sends no ordering key, with or without a BSUID', async () => {
       const { logger } = buildLogger()
       await publishToConversation({ credential: buildCredential(), envelope, logger })
@@ -275,6 +282,70 @@ describe('publishToConversation', () => {
       })
       expect(error.mock.calls[0]![0]).toEqual(expect.stringContaining('wamid.TEST5'))
       expect(error.mock.calls[0]![0]).toEqual(expect.stringContaining('unavailable'))
+    })
+
+    describe('given a kept connection that the server already closed', () => {
+      const deadKeptConnection = (code: string) =>
+        Object.assign(new Error('socket hang up'), { code, request: { reusedSocket: true } })
+
+      test.each(['ECONNRESET', 'EPIPE'])('publishes again at once on a %s, with no backoff', async (code) => {
+        vi.useFakeTimers()
+        mockedAxiosPost.mockRejectedValueOnce(deadKeptConnection(code)).mockResolvedValueOnce({ data: {} })
+        const { logger, error } = buildLogger()
+        await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+        expect({ calls: mockedAxiosPost.mock.calls.length, errors: error.mock.calls.length }).toEqual({
+          calls: 2,
+          errors: 0,
+        })
+      })
+
+      test('goes back to the backoff when the second connection is dead too', async () => {
+        vi.useFakeTimers()
+        mockedAxiosPost
+          .mockRejectedValueOnce(deadKeptConnection('ECONNRESET'))
+          .mockRejectedValueOnce(deadKeptConnection('ECONNRESET'))
+          .mockResolvedValueOnce({ data: {} })
+        const { logger } = buildLogger()
+        const publishing = publishToConversation({ credential: buildCredential(), envelope, logger })
+        await vi.advanceTimersByTimeAsync(199)
+        const callsBeforeBackoff = mockedAxiosPost.mock.calls.length
+        await vi.advanceTimersByTimeAsync(1)
+        await publishing
+
+        expect({ callsBeforeBackoff, calls: mockedAxiosPost.mock.calls.length }).toEqual({
+          callsBeforeBackoff: 2,
+          calls: 3,
+        })
+      })
+
+      test('shares the 800 ms attempt bound with the immediate retry', async () => {
+        vi.useFakeTimers()
+        mockedAxiosPost.mockRejectedValueOnce(deadKeptConnection('ECONNRESET'))
+        const { logger } = buildLogger()
+        void publishToConversation({ credential: buildCredential(), envelope, logger })
+        await vi.advanceTimersByTimeAsync(0)
+
+        const [first, second] = mockedAxiosPost.mock.calls.map((call) => (call[2] as { signal: AbortSignal }).signal)
+        expect(second).toBe(first)
+      })
+    })
+
+    test('waits for the backoff on a connection reset that is not on a kept connection', async () => {
+      vi.useFakeTimers()
+      const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', request: { reusedSocket: false } })
+      mockedAxiosPost.mockRejectedValueOnce(reset).mockResolvedValueOnce({ data: {} })
+      const { logger } = buildLogger()
+      const publishing = publishToConversation({ credential: buildCredential(), envelope, logger })
+      await vi.advanceTimersByTimeAsync(199)
+      const callsBeforeBackoff = mockedAxiosPost.mock.calls.length
+      await vi.advanceTimersByTimeAsync(1)
+      await publishing
+
+      expect({ callsBeforeBackoff, calls: mockedAxiosPost.mock.calls.length }).toEqual({
+        callsBeforeBackoff: 1,
+        calls: 2,
+      })
     })
 
     test('stops at the 3 s total deadline when every attempt hangs', async () => {
