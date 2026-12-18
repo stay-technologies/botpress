@@ -1,8 +1,21 @@
 # CLAUDE.md — Integração `whatsapp-stay`
 
-Fork **privado** da integração oficial `whatsapp` do Botpress, mantido pela Stay
-(`@stay/whatsapp-stay`). Mantém todo o comportamento original e adiciona capacidades
+Fork da integração oficial `whatsapp` do Botpress, mantido pela Stay e publicado como integração
+privada do workspace (`@stay/whatsapp-stay`). Mantém todo o comportamento original e adiciona capacidades
 de produto (WhatsApp Flows, BSUID) e integração com o **Darwin** (forwarding de eventos).
+
+## 🌐 Este repositório é público
+
+Qualquer pessoa lê o que entra aqui: código, testes, docs, mensagens de commit e título, descrição
+e comentários de PR. Escreva só o que pode ser **público**; o que é sigiloso da Stay fica no Linear,
+e aqui entra apenas a referência à task (ex.: `FOU-1510`). É sigiloso:
+
+- **Segredos e acessos:** chaves, tokens, senhas e o valor de qualquer secret. Aqui entra só o nome do secret.
+- **Identificadores de ambiente:** IDs de workspace, bot e projeto de nuvem, URLs e hosts internos.
+- **Dados de pessoas:** telefone, nome, BSUID, wamid e conteúdo de mensagem reais. Em teste e exemplo, use valores fictícios.
+- **Números da operação e do negócio:** volumes, métricas de produção, clientes e detalhes de incidente.
+
+Na dúvida se algo pode ser público, pergunte ao dev antes de escrever.
 
 ## 🚨 Deploy real só com autorização explícita do dev, a cada deploy
 
