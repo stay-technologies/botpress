@@ -1,6 +1,6 @@
 import axios from 'axios'
 import { extractContactIdentifiers } from './bsuid-extraction'
-import { publishToConversation } from './conversation-forwarding'
+import { openConversationConnection, publishToConversation } from './conversation-forwarding'
 import { isConversationForwardingEnabled, isInboundForwardingEnabled } from './feature-toggle'
 import { WhatsAppEchoMessage, WhatsAppMessageEchoValue, WhatsAppMessageValue, WhatsAppStatusValue } from './types'
 import * as bp from '.botpress'
@@ -129,6 +129,24 @@ async function publishIfEnabled(
     return
   }
   await publishToConversation({ credential, envelope, logger })
+}
+
+/**
+ * Opens the darwin-conversation connection while the bot handles an inbound message, under the same
+ * credential and gate as the publish. Callers do not await it. Never throws.
+ */
+export async function warmUpConversationPublish(
+  gateKey: string,
+  credential: string | undefined,
+  logger: bp.Logger
+): Promise<void> {
+  try {
+    if (credential && (await isConversationForwardingEnabled(gateKey, logger))) {
+      openConversationConnection()
+    }
+  } catch {
+    // Best-effort: without the warm-up the publish just opens its own connection.
+  }
 }
 
 /**

@@ -16,7 +16,9 @@ vi.mock('../../misc/darwin-forwarding-secrets', () => ({
 }))
 const forwardInboundMessage = vi.fn()
 const forwardDelegatedInboundMessage = vi.fn()
+const warmUpConversationPublish = vi.fn()
 vi.mock('../../misc/darwin-inbound-forwarding', () => ({
+  warmUpConversationPublish: (...args: unknown[]) => warmUpConversationPublish(...args),
   forwardInboundMessage: (...args: unknown[]) => forwardInboundMessage(...args),
   forwardDelegatedInboundMessage: (...args: unknown[]) => forwardDelegatedInboundMessage(...args),
 }))
@@ -69,6 +71,24 @@ describe('messagesHandler handoff diversion', () => {
     expect(client.getOrCreateMessage).not.toHaveBeenCalled()
     expect(client.getOrCreateUser).not.toHaveBeenCalled()
     expect(forwardInboundMessage).not.toHaveBeenCalled()
+  })
+
+  test('opens the darwin-conversation connection for the sender before marking the message as read', async () => {
+    const { props } = buildProps({})
+
+    await messagesHandler(message as never, value, props)
+
+    expect(warmUpConversationPublish).toHaveBeenCalledWith('5511999999999', undefined, expect.anything())
+    expect(warmUpConversationPublish.mock.invocationCallOrder[0]).toBeLessThan(markAsRead.mock.invocationCallOrder[0]!)
+  })
+
+  test('does not wait for the connection to open', async () => {
+    warmUpConversationPublish.mockReturnValueOnce(new Promise(() => {}))
+    const { client, props } = buildProps({})
+
+    await messagesHandler(message as never, value, props)
+
+    expect(client.getOrCreateMessage).toHaveBeenCalledTimes(1)
   })
 
   test.each([

@@ -1,7 +1,8 @@
 import axios from 'axios'
 import { generateKeyPairSync, verify } from 'node:crypto'
+import https from 'node:https'
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest'
-import { publishToConversation } from './conversation-forwarding'
+import { openConversationConnection, publishToConversation } from './conversation-forwarding'
 import { DarwinEnvelope } from './darwin-inbound-forwarding'
 
 vi.mock('axios', () => ({
@@ -137,6 +138,21 @@ describe('publishToConversation', () => {
       })
     })
 
+    test('publishes over a keep-alive connection that stays open 60 s idle', async () => {
+      const { logger } = buildLogger()
+      await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+      const { httpsAgent } = mockedAxiosPost.mock.calls[0]![2] as { httpsAgent: https.Agent }
+      expect(httpsAgent.options).toMatchObject({ keepAlive: true, timeout: 60_000 })
+    })
+
+    test('follows no redirect, so a failure carries the request of the connection it used', async () => {
+      const { logger } = buildLogger()
+      await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+      expect(mockedAxiosPost.mock.calls[0]![2]).toMatchObject({ maxRedirects: 0 })
+    })
+
     test('sends no ordering key, with or without a BSUID', async () => {
       const { logger } = buildLogger()
       await publishToConversation({ credential: buildCredential(), envelope, logger })
@@ -268,6 +284,70 @@ describe('publishToConversation', () => {
       expect(error.mock.calls[0]![0]).toEqual(expect.stringContaining('unavailable'))
     })
 
+    describe('given a kept connection that the server already closed', () => {
+      const deadKeptConnection = (code: string) =>
+        Object.assign(new Error('socket hang up'), { code, request: { reusedSocket: true } })
+
+      test.each(['ECONNRESET', 'EPIPE'])('publishes again at once on a %s, with no backoff', async (code) => {
+        vi.useFakeTimers()
+        mockedAxiosPost.mockRejectedValueOnce(deadKeptConnection(code)).mockResolvedValueOnce({ data: {} })
+        const { logger, error } = buildLogger()
+        await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+        expect({ calls: mockedAxiosPost.mock.calls.length, errors: error.mock.calls.length }).toEqual({
+          calls: 2,
+          errors: 0,
+        })
+      })
+
+      test('goes back to the backoff when the second connection is dead too', async () => {
+        vi.useFakeTimers()
+        mockedAxiosPost
+          .mockRejectedValueOnce(deadKeptConnection('ECONNRESET'))
+          .mockRejectedValueOnce(deadKeptConnection('ECONNRESET'))
+          .mockResolvedValueOnce({ data: {} })
+        const { logger } = buildLogger()
+        const publishing = publishToConversation({ credential: buildCredential(), envelope, logger })
+        await vi.advanceTimersByTimeAsync(199)
+        const callsBeforeBackoff = mockedAxiosPost.mock.calls.length
+        await vi.advanceTimersByTimeAsync(1)
+        await publishing
+
+        expect({ callsBeforeBackoff, calls: mockedAxiosPost.mock.calls.length }).toEqual({
+          callsBeforeBackoff: 2,
+          calls: 3,
+        })
+      })
+
+      test('shares the 800 ms attempt bound with the immediate retry', async () => {
+        vi.useFakeTimers()
+        mockedAxiosPost.mockRejectedValueOnce(deadKeptConnection('ECONNRESET'))
+        const { logger } = buildLogger()
+        void publishToConversation({ credential: buildCredential(), envelope, logger })
+        await vi.advanceTimersByTimeAsync(0)
+
+        const [first, second] = mockedAxiosPost.mock.calls.map((call) => (call[2] as { signal: AbortSignal }).signal)
+        expect(second).toBe(first)
+      })
+    })
+
+    test('waits for the backoff on a connection reset that is not on a kept connection', async () => {
+      vi.useFakeTimers()
+      const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', request: { reusedSocket: false } })
+      mockedAxiosPost.mockRejectedValueOnce(reset).mockResolvedValueOnce({ data: {} })
+      const { logger } = buildLogger()
+      const publishing = publishToConversation({ credential: buildCredential(), envelope, logger })
+      await vi.advanceTimersByTimeAsync(199)
+      const callsBeforeBackoff = mockedAxiosPost.mock.calls.length
+      await vi.advanceTimersByTimeAsync(1)
+      await publishing
+
+      expect({ callsBeforeBackoff, calls: mockedAxiosPost.mock.calls.length }).toEqual({
+        callsBeforeBackoff: 1,
+        calls: 2,
+      })
+    })
+
     test('stops at the 3 s total deadline when every attempt hangs', async () => {
       vi.useFakeTimers()
       hangUntilAborted()
@@ -377,5 +457,57 @@ describe('publishToConversation', () => {
         expect(error.mock.calls[0]![0]).toEqual(expect.stringContaining(reason))
       }
     )
+  })
+})
+
+describe('openConversationConnection', () => {
+  const request = { on: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn() }
+
+  beforeEach(() => {
+    vi.spyOn(https, 'get').mockReturnValue(request as never)
+    mockedAxiosPost.mockReset()
+    mockedAxiosPost.mockResolvedValue({ data: { messageIds: ['1'] } })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  test('opens the connection on the regional endpoint with the agent the publish uses', async () => {
+    const { logger } = buildLogger()
+    const envelope = envelopeOf([messageEvent('wamid.TEST3', { phone: '5511999999999', bsuid: null })])
+    await publishToConversation({ credential: buildCredential(), envelope, logger })
+
+    openConversationConnection()
+
+    const { httpsAgent } = mockedAxiosPost.mock.calls[0]![2] as { httpsAgent: https.Agent }
+    expect(https.get).toHaveBeenCalledWith(
+      'https://us-central1-pubsub.googleapis.com/v1',
+      { agent: httpsAgent },
+      expect.any(Function)
+    )
+  })
+
+  test('reads the response through, which frees the connection for the publish', () => {
+    openConversationConnection()
+    const onResponse = vi.mocked(https.get).mock.calls[0]![2] as unknown as (response: { resume: () => void }) => void
+    const response = { resume: vi.fn() }
+    onResponse(response)
+
+    expect(response.resume).toHaveBeenCalledTimes(1)
+  })
+
+  test('swallows a connection error', () => {
+    openConversationConnection()
+
+    expect(request.on).toHaveBeenCalledWith('error', expect.any(Function))
+  })
+
+  test('destroys the request when it stays silent for the attempt timeout', () => {
+    openConversationConnection()
+    const [timeoutMs, onTimeout] = request.setTimeout.mock.calls.at(-1) as [number, () => void]
+    onTimeout()
+
+    expect({ timeoutMs, destroyed: request.destroy.mock.calls.length > 0 }).toEqual({ timeoutMs: 800, destroyed: true })
   })
 })

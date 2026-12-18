@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { createSign } from 'node:crypto'
+import https from 'node:https'
 import { repeat } from '../repeat'
 import type { DarwinEnvelope } from './darwin-inbound-forwarding'
 import * as bp from '.botpress'
@@ -16,6 +17,9 @@ const MAX_ATTEMPTS = 3
 // 3 attempts × 800 ms + 200 ms + 400 ms of backoff = the 3 s total publishing deadline.
 const ATTEMPT_TIMEOUT_MS = 800
 const FIRST_BACKOFF_MS = 200
+// The default Node agent drops an idle connection after 5 s; Google closes it at 240 s.
+const IDLE_CONNECTION_MS = 60_000
+const pubSubAgent = new https.Agent({ keepAlive: true, timeout: IDLE_CONNECTION_MS })
 
 type ForwardedEvent = DarwinEnvelope['events'][number]
 
@@ -142,17 +146,41 @@ function toPubSubMessage(event: ForwardedEvent, bot: DarwinEnvelope['bot'], rece
   }
 }
 
-/** One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure, if any. */
+/**
+ * Opens the Pub/Sub connection ahead of a publish, which then skips the ~150 ms handshake.
+ * Unauthenticated request (Google answers 404); nothing is published. Never throws.
+ */
+export function openConversationConnection(): void {
+  const request = https.get(PUBSUB_BASE_URL, { agent: pubSubAgent }, (response) => response.resume())
+  request.on('error', () => {})
+  request.setTimeout(ATTEMPT_TIMEOUT_MS, () => request.destroy())
+}
+
+/**
+ * One publish attempt, signing included, bounded by ATTEMPT_TIMEOUT_MS. Returns the failure, if any.
+ * A kept connection the server already closed is retried at once on a new one, inside the same time
+ * bound: waiting does not help there, and the request never reached Pub/Sub.
+ */
 async function attemptPublish(url: string, body: unknown, key: PublisherKey): Promise<AttemptFailure | undefined> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS)
-  try {
-    await axios.post(url, body, {
+  const send = () =>
+    axios.post(url, body, {
       headers: {
         Authorization: `Bearer ${signAccessToken(key)}`,
         'Content-Type': 'application/json',
       },
       signal: controller.signal,
+      httpsAgent: pubSubAgent,
+      // Without redirects axios exposes Node's own request, whose `reusedSocket` isDeadKeptConnection reads.
+      maxRedirects: 0,
+    })
+  try {
+    await send().catch((thrown: unknown) => {
+      if (!isDeadKeptConnection(thrown)) {
+        throw thrown
+      }
+      return send()
     })
     return undefined
   } catch (thrown: unknown) {
@@ -183,6 +211,15 @@ function signAccessToken(key: PublisherKey): string {
   const unsigned = `${toBase64Url(header)}.${toBase64Url(claims)}`
   const signature = createSign('RSA-SHA256').update(unsigned).sign(key.private_key, 'base64url')
   return `${unsigned}.${signature}`
+}
+
+/** Node's keep-alive race: the agent handed out a pooled connection that the server had already closed. */
+function isDeadKeptConnection(thrown: unknown): boolean {
+  if (typeof thrown !== 'object' || thrown === null) {
+    return false
+  }
+  const { code, request } = thrown as { code?: unknown; request?: { reusedSocket?: unknown } }
+  return request?.reusedSocket === true && (code === 'ECONNRESET' || code === 'EPIPE')
 }
 
 function httpStatusOf(thrown: unknown): number | undefined {

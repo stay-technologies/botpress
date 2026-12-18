@@ -7,7 +7,11 @@ import { getAccessToken, getAuthenticatedWhatsappClient } from '../../auth'
 import { extractContactIdentifiers } from '../../misc/bsuid-extraction'
 import { getConversationPubSubCredential, getDarwinForwardingSecrets } from '../../misc/darwin-forwarding-secrets'
 import { isDelegatedToDarwin } from '../../misc/darwin-handoff'
-import { forwardDelegatedInboundMessage, forwardInboundMessage } from '../../misc/darwin-inbound-forwarding'
+import {
+  forwardDelegatedInboundMessage,
+  forwardInboundMessage,
+  warmUpConversationPublish,
+} from '../../misc/darwin-inbound-forwarding'
 import { buildConversationTags } from '../../misc/identifier-decision'
 import { safeFormatPhoneNumber } from '../../misc/phone-number-to-whatsapp'
 import { WhatsAppMessage, WhatsAppMessageValue } from '../../misc/types'
@@ -43,6 +47,9 @@ export const messagesHandler = async (
   props: bp.HandlerProps
 ) => {
   const { ctx, client, logger } = props
+
+  // Not awaited: the connection opens while the bot handles the message, so the publish at the end finds it ready.
+  void warmUpConversationPublish(message.from, getConversationPubSubCredential(), logger)
 
   const whatsapp = await getAuthenticatedWhatsappClient(client, ctx)
   const phoneNumberId = value.metadata.phone_number_id
